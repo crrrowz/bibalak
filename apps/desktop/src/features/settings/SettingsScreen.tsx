@@ -306,6 +306,7 @@ export function SettingsScreen() {
     sound.setStyleSfxEnabled(true);
     useReminders.getState().reset();
     useUpdateCheck.getState().setAutoCheck(true);
+    useUpdateCheck.getState().setAutoInstall(false);
     setResetConfirmOpen(false);
     setResetMessage(t("settings.reset.done"));
   }

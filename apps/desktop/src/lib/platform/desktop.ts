@@ -21,14 +21,25 @@ import { relaunch as tauriRelaunch } from "@tauri-apps/plugin-process";
 import { check as tauriCheckUpdate, type Update } from "@tauri-apps/plugin-updater";
 import type {
   GlobalShortcutApi,
+  InstallKind,
   NotificationsApi,
   Platform,
+  UpdateResource,
   UpdaterApi,
   WindowControls,
 } from "./types";
 
 function isPreviewRuntime(): boolean {
   return Boolean((globalThis as Record<string, unknown>).__BIBALAK_PREVIEW__);
+}
+
+function previewUpdater(): UpdaterApi | null {
+  if (!isPreviewRuntime()) return null;
+  return (
+    ((globalThis as Record<string, unknown>).__BIBALAK_PREVIEW_UPDATER__ as
+      | UpdaterApi
+      | undefined) ?? null
+  );
 }
 
 export const desktopPlatform: Platform = {
@@ -96,53 +107,102 @@ export const desktopPlatform: Platform = {
   },
 };
 
-let pendingUpdate: Update | null = null;
+const INSTALL_KINDS = new Set<InstallKind>([
+  "nsis",
+  "msi",
+  "app",
+  "appimage",
+  "deb",
+  "rpm",
+  "unknown",
+]);
+
+function makeUpdateResource(update: Update): UpdateResource {
+  return {
+    async download(onProgress) {
+      let contentLength: number | undefined;
+      let downloadedBytes = 0;
+      await update.download((event) => {
+        if (event.event === "Started") {
+          contentLength = event.data.contentLength;
+          onProgress?.({ kind: "started", contentLength });
+        } else if (event.event === "Progress") {
+          downloadedBytes += event.data.chunkLength;
+          onProgress?.({
+            kind: "progress",
+            chunkLength: event.data.chunkLength,
+            downloadedBytes,
+            contentLength,
+          });
+        } else if (event.event === "Finished") {
+          onProgress?.({ kind: "finished" });
+        }
+      });
+    },
+    async install() {
+      await update.install();
+    },
+    async close() {
+      await update.close();
+    },
+  };
+}
 
 const updaterApi: UpdaterApi = {
   async check() {
+    const mock = previewUpdater();
+    if (mock) return mock.check();
     if (!desktopPlatform.isAvailable()) return "not-available";
-    if (pendingUpdate) {
-      await pendingUpdate.close().catch(() => {});
-      pendingUpdate = null;
-    }
-    const update = await tauriCheckUpdate();
+    const update = await tauriCheckUpdate({ timeout: 30_000 });
     if (!update) return null;
-    pendingUpdate = update;
     return {
       version: update.version,
       notes: update.body ?? undefined,
       date: update.date ?? undefined,
+      resource: makeUpdateResource(update),
     };
   },
 
-  async downloadAndInstall(onProgress) {
+  async download(onProgress, resource) {
+    const mock = previewUpdater();
+    if (mock) return mock.download(onProgress, resource);
     if (!desktopPlatform.isAvailable()) {
       throw new Error("Updates are not available in this environment.");
     }
-    if (!pendingUpdate) {
-      throw new Error("No checked update is ready to install.");
+    if (!resource) {
+      throw new Error("No checked update is ready to download.");
     }
-    let contentLength: number | undefined;
-    let downloadedBytes = 0;
-    await pendingUpdate.downloadAndInstall((event) => {
-      if (event.event === "Started") {
-        contentLength = event.data.contentLength;
-        onProgress?.({ kind: "started", contentLength });
-      } else if (event.event === "Progress") {
-        downloadedBytes += event.data.chunkLength;
-        onProgress?.({
-          kind: "progress",
-          chunkLength: event.data.chunkLength,
-          downloadedBytes,
-          contentLength,
-        });
-      } else if (event.event === "Finished") {
-        onProgress?.({ kind: "finished" });
-      }
-    });
+    await resource.download(onProgress);
+  },
+
+  async install(resource) {
+    const mock = previewUpdater();
+    if (mock) return mock.install(resource);
+    if (!desktopPlatform.isAvailable()) {
+      throw new Error("Updates are not available in this environment.");
+    }
+    if (!resource) {
+      throw new Error("No downloaded update is ready to install.");
+    }
+    // Windows updater installers terminate the process with exit(0) without
+    // firing RunEvent::Exit; flush window geometry first (UPD-04).
+    await Promise.resolve(tauriInvoke("save_window_state")).catch(() => {});
+    await resource.install();
+  },
+
+  async cancelDownload(resource) {
+    const mock = previewUpdater();
+    if (mock) return mock.cancelDownload(resource);
+    // tauri-plugin-updater cannot abort an in-flight reqwest download socket:
+    // the download may finish in the background and is discarded once closed.
+    if (resource) {
+      await resource.close().catch(() => {});
+    }
   },
 
   async relaunch() {
+    const mock = previewUpdater();
+    if (mock) return mock.relaunch();
     if (!desktopPlatform.isAvailable()) {
       throw new Error("Relaunch is not available in this environment.");
     }
@@ -150,14 +210,26 @@ const updaterApi: UpdaterApi = {
   },
 
   async isPortable() {
+    const mock = previewUpdater();
+    if (mock) return mock.isPortable();
     if (!desktopPlatform.isAvailable() || isPreviewRuntime()) return false;
     return Boolean(await tauriInvoke<boolean>("is_portable", undefined));
+  },
+
+  async installKind() {
+    const mock = previewUpdater();
+    if (mock) return mock.installKind();
+    if (!desktopPlatform.isAvailable() || isPreviewRuntime()) return "unknown";
+    const kind = await tauriInvoke<string>("install_kind", undefined);
+    return INSTALL_KINDS.has(kind as InstallKind) ? (kind as InstallKind) : "unknown";
   },
 
   async openReleasePage(url) {
     if (new URL(url).protocol !== "https:") {
       throw new Error("Only https release pages can be opened.");
     }
+    const mock = previewUpdater();
+    if (mock) return mock.openReleasePage(url);
     if (desktopPlatform.isAvailable()) {
       await tauriOpenUrl(url);
     } else {

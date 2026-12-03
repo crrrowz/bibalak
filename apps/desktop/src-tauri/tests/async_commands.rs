@@ -12,6 +12,8 @@ const SYNC_ALLOWLIST: &[&str] = &[
     "app_info",
     // Reads the portable flag cached once per process by `data_dir` (no IO here).
     "is_portable",
+    // Pure match on the compile-time `bundle_type()` tag (no IO).
+    "install_kind",
     "ai_split_text",
     "hide_quick_add",
     "get_quick_add_config",

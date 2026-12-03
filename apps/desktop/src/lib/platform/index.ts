@@ -4,11 +4,13 @@ import type { Platform } from "./types";
 export type {
   AvailableUpdate,
   FileFilter,
+  InstallKind,
   NotificationPayload,
   NotificationPermissionState,
   NotificationsApi,
   Platform,
   UpdateDownloadProgress,
+  UpdateResource,
   UpdaterApi,
   WindowControls,
 } from "./types";

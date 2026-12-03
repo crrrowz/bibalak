@@ -101,6 +101,37 @@ pub fn is_portable() -> bool {
     crate::data_dir::portable_data_dir().is_some()
 }
 
+/// Map the Tauri bundle type embedded at build time to a stable lowercase tag
+/// so the UI can warn before UAC / admin password prompts (UPD-13).
+pub fn install_kind_name(bundle: Option<tauri::utils::config::BundleType>) -> &'static str {
+    match bundle {
+        Some(tauri::utils::config::BundleType::Nsis) => "nsis",
+        Some(tauri::utils::config::BundleType::Msi) => "msi",
+        Some(tauri::utils::config::BundleType::App) => "app",
+        Some(tauri::utils::config::BundleType::AppImage) => "appimage",
+        Some(tauri::utils::config::BundleType::Deb) => "deb",
+        Some(tauri::utils::config::BundleType::Rpm) => "rpm",
+        Some(tauri::utils::config::BundleType::Dmg) | None => "unknown",
+    }
+}
+
+/// Report which installer package this desktop binary came from.
+#[tauri::command]
+pub fn install_kind() -> &'static str {
+    install_kind_name(tauri::utils::platform::bundle_type())
+}
+
+/// Flush main window geometry to disk before a Windows updater installer exits
+/// the process directly via `std::process::exit(0)` (UPD-04).
+#[tauri::command]
+pub async fn save_window_state(app: AppHandle) -> Result<(), IpcError> {
+    super::run_blocking(move || {
+        crate::window_state::save_on_exit(&app);
+        Ok(())
+    })
+    .await
+}
+
 /// Show a native open-file or open-folder dialog and register the picked path
 /// in [`PickedPathsState`] so subsequent import/media/plugin commands accept it.
 #[tauri::command]
@@ -201,4 +232,22 @@ pub async fn pick_save_path(
         .map_err(|e| invalid_err(format!("picked path is not a local filesystem path: {e}")))?;
     let recorded = picked.record_save_file(&path)?;
     Ok(Some(recorded.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_kind_name;
+    use tauri::utils::config::BundleType;
+
+    #[test]
+    fn install_kind_name_maps_all_bundle_types_and_none() {
+        assert_eq!(install_kind_name(Some(BundleType::Nsis)), "nsis");
+        assert_eq!(install_kind_name(Some(BundleType::Msi)), "msi");
+        assert_eq!(install_kind_name(Some(BundleType::App)), "app");
+        assert_eq!(install_kind_name(Some(BundleType::AppImage)), "appimage");
+        assert_eq!(install_kind_name(Some(BundleType::Deb)), "deb");
+        assert_eq!(install_kind_name(Some(BundleType::Rpm)), "rpm");
+        assert_eq!(install_kind_name(Some(BundleType::Dmg)), "unknown");
+        assert_eq!(install_kind_name(None), "unknown");
+    }
 }

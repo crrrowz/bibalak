@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { QueryClientContext, useQuery } from "@tanstack/react-query";
+import { useContext, useEffect, useState } from "react";
 import { Download, FolderOpen, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -8,7 +8,9 @@ import { errorMessage, ipc } from "@/lib/ipc";
 import { platform } from "@/lib/platform";
 import { queryKeys } from "@/lib/queryKeys";
 import { latestReleasePageUrl, releasePageUrl, updateManifestUrl } from "@/lib/releases";
+import { UpdateProgressDialog } from "@/features/settings/UpdateProgressDialog";
 import { useUpdateCheck } from "@/features/settings/updateCheck";
+import { updateErrorText } from "@/features/settings/updateErrors";
 import { deriveDataDir } from "@/features/settings/settingsUtils";
 
 /**
@@ -18,14 +20,16 @@ import { deriveDataDir } from "@/features/settings/settingsUtils";
  * opens the data folder. Nothing here touches the collection.
  */
 export function StartupUpdateActions({ canUpdate }: { canUpdate: boolean }) {
+  const queryClient = useContext(QueryClientContext);
   const manifestUrl = updateManifestUrl();
   const updatable = canUpdate && manifestUrl !== null;
-  const checking = useUpdateCheck((s) => s.checking);
-  const result = useUpdateCheck((s) => s.result);
+
+  const phase = useUpdateCheck((s) => s.phase);
+  const activeDialog = useUpdateCheck((s) => s.activeDialog);
+  const available = useUpdateCheck((s) => s.available);
+  const error = useUpdateCheck((s) => s.error);
   const check = useUpdateCheck((s) => s.check);
-  const setResult = useUpdateCheck((s) => s.setResult);
-  const [installing, setInstalling] = useState(false);
-  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
+  const startInstall = useUpdateCheck((s) => s.startInstall);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const portableQuery = useQuery({
@@ -33,7 +37,7 @@ export function StartupUpdateActions({ canUpdate }: { canUpdate: boolean }) {
     queryFn: () => platform.updater.isPortable(),
     staleTime: Infinity,
   });
-  const portable = portableQuery.data === true;
+  const portable = portableQuery.data !== false;
   const appInfoQuery = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.appInfo });
   const dataDir = appInfoQuery.data?.media_dir ? deriveDataDir(appInfoQuery.data.media_dir) : "";
 
@@ -41,25 +45,12 @@ export function StartupUpdateActions({ canUpdate }: { canUpdate: boolean }) {
     if (updatable) void useUpdateCheck.getState().check();
   }, [updatable]);
 
-  async function installAndRestart() {
-    setInstalling(true);
-    setDownloadPercent(null);
-    try {
-      await platform.updater.downloadAndInstall((progress) => {
-        if (progress.kind === "progress" && progress.contentLength && progress.contentLength > 0) {
-          setDownloadPercent(
-            Math.min(100, Math.round((progress.downloadedBytes / progress.contentLength) * 100)),
-          );
-        }
-      });
-      await platform.updater.relaunch();
-    } catch (e) {
-      setResult({ kind: "error", message: errorMessage(e) });
-    } finally {
-      setInstalling(false);
-      setDownloadPercent(null);
-    }
-  }
+  const checking = phase === "checking";
+  const busy =
+    phase === "checking" ||
+    phase === "downloading" ||
+    phase === "installing" ||
+    phase === "restarting";
 
   async function openPage(url: string) {
     setActionError(null);
@@ -84,36 +75,44 @@ export function StartupUpdateActions({ canUpdate }: { canUpdate: boolean }) {
       {canUpdate && !updatable && (
         <p className="text-sm text-muted-foreground">{t("safe.update.cannotUpdate")}</p>
       )}
-      {updatable && result?.kind === "available" && (
-        <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
-          <p className="font-medium">{t("safe.update.available", { version: result.version })}</p>
-          {portable ? (
-            <>
-              <p className="text-xs text-muted-foreground">{t("settings.updates.portableHint")}</p>
-              <Button size="sm" onClick={() => void openPage(releasePageUrl(result.version))}>
-                {t("settings.updates.openReleasePage")}
+      {updatable &&
+        available &&
+        (phase === "available" ||
+          phase === "downloading" ||
+          phase === "installing" ||
+          phase === "restarting") && (
+          <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
+            <p className="font-medium">
+              {t("safe.update.available", { version: available.version })}
+            </p>
+            {portable ? (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  {t("settings.updates.portableHint")}
+                </p>
+                <Button size="sm" onClick={() => void openPage(releasePageUrl(available.version))}>
+                  {t("settings.updates.openReleasePage")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void startInstall("startup", queryClient)}
+              >
+                {t("settings.updates.install")}
               </Button>
-            </>
-          ) : (
-            <Button size="sm" disabled={installing} onClick={() => void installAndRestart()}>
-              {installing && <Spinner size="md" />}
-              {installing
-                ? downloadPercent !== null
-                  ? t("settings.updates.downloading", { percent: downloadPercent })
-                  : t("settings.updates.installing")
-                : t("settings.updates.install")}
-            </Button>
-          )}
-        </div>
-      )}
-      {updatable && result?.kind === "up-to-date" && (
+            )}
+          </div>
+        )}
+      {updatable && phase === "upToDate" && (
         <p className="text-sm text-muted-foreground" aria-live="polite">
           {t("safe.update.noneFound")}
         </p>
       )}
-      {updatable && result?.kind === "error" && (
+      {updatable && phase === "error" && error && activeDialog !== "progress" && (
         <p role="alert" className="text-sm text-destructive" dir="auto">
-          {result.message}
+          {updateErrorText(error.kind)}
         </p>
       )}
       {actionError && (
@@ -123,12 +122,7 @@ export function StartupUpdateActions({ canUpdate }: { canUpdate: boolean }) {
       )}
       <div className="flex flex-wrap gap-2">
         {updatable && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={checking || installing}
-            onClick={() => void check()}
-          >
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void check()}>
             {checking ? <Spinner size="md" /> : <RefreshCw className="size-4" aria-hidden="true" />}
             {checking ? t("settings.updates.checking") : t("settings.updates.check")}
           </Button>
@@ -144,6 +138,7 @@ export function StartupUpdateActions({ canUpdate }: { canUpdate: boolean }) {
           {t("safe.update.openDataFolder")}
         </Button>
       </div>
+      <UpdateProgressDialog owner="startup" />
     </div>
   );
 }

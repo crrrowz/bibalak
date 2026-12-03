@@ -30,6 +30,7 @@ import { motivationMocks } from "./mocks/motivation";
 import { mockDecks } from "./mocks/decks";
 import { exportMocks } from "./mocks/export";
 import { pluginMocks } from "./mocks/plugins";
+import { installUpdaterPreviewMock } from "./mocks/updater";
 import { pluginHost } from "@/lib/pluginHost";
 
 import { DECK_CONFIG_DEFAULTS } from "@/lib/schedulingConstants";
@@ -546,6 +547,7 @@ function buildUniqueNoteRows(filtered: typeof mockCards) {
 export function installPreviewMocks() {
   resetNotetypePreviewMocks();
   (globalThis as Record<string, unknown>).__BIBALAK_PREVIEW__ = true;
+  installUpdaterPreviewMock();
   mockWindows("main");
   mockIPC(
     (cmd, args) => {

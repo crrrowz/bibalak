@@ -17,10 +17,20 @@ export interface GlobalShortcutApi {
   isRegistered(shortcut: string): Promise<boolean>;
 }
 
+export type InstallKind = "nsis" | "msi" | "app" | "appimage" | "deb" | "rpm" | "unknown";
+
+export interface UpdateResource {
+  download(onProgress?: (progress: UpdateDownloadProgress) => void): Promise<void>;
+  install(): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface AvailableUpdate {
   version: string;
   notes?: string;
   date?: string;
+  /** Opaque host resource owned by the updater store; closed on cancel or replacement. */
+  resource?: UpdateResource;
 }
 
 export type UpdateDownloadProgress =
@@ -30,7 +40,12 @@ export type UpdateDownloadProgress =
 
 export interface UpdaterApi {
   check(): Promise<AvailableUpdate | null | "not-available">;
-  downloadAndInstall(onProgress?: (progress: UpdateDownloadProgress) => void): Promise<void>;
+  download(
+    onProgress?: (progress: UpdateDownloadProgress) => void,
+    resource?: UpdateResource,
+  ): Promise<void>;
+  install(resource?: UpdateResource): Promise<void>;
+  cancelDownload(resource?: UpdateResource): Promise<void>;
   relaunch(): Promise<void>;
   /**
    * True for a portable copy (`portable.txt` next to the executable, ADR-006).
@@ -38,6 +53,7 @@ export interface UpdaterApi {
    * normal install and leave the portable data behind.
    */
   isPortable(): Promise<boolean>;
+  installKind(): Promise<InstallKind>;
   /** Open an https release/download page in the system browser. */
   openReleasePage(url: string): Promise<void>;
 }

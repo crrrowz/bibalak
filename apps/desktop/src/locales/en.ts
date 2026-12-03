@@ -1358,27 +1358,60 @@ export const en = {
   "settings.title": "Settings",
   "settings.updates.availableAfter": "is available.",
   "settings.updates.availableBefore": "Version",
-  "settings.updates.autoCheck": "Check for updates when Bibalak starts (at most once a day)",
+  "settings.updates.autoCheck": "Check for updates when Bibalak starts",
+  "settings.updates.autoInstall": "Install updates automatically",
+  "settings.updates.autoInstallDisabledOff":
+    "Turn on start-up update checks to install updates automatically.",
+  "settings.updates.autoInstallDisabledPortable":
+    "Portable copies do not install updates automatically.",
+  "settings.updates.autoInstallHint":
+    "When an update is found at start, Bibalak downloads it, installs it and restarts. You see the progress.",
   "settings.updates.buildStamp": "Build {{sha}} · {{date}}",
+  "settings.updates.bytesDownloaded": "{{done}} downloaded",
+  "settings.updates.bytesOf": "{{done}} of {{total}}",
   "settings.updates.check": "Check for updates",
   "settings.updates.checking": "Checking…",
   "settings.updates.current": "Current version:",
+  "settings.updates.details": "Details",
+  "settings.updates.dialogCurrent": "You have {{current}}.",
+  "settings.updates.dialogTitle": "Bibalak {{version}} is ready",
   "settings.updates.download": "Open the download page →",
   "settings.updates.downloading": "Downloading… {{percent}}%",
+  "settings.updates.downloadingTitle": "Downloading update…",
+  "settings.updates.error.noBuild":
+    "No update package is available for this system yet. Download Bibalak from the release page.",
+  "settings.updates.error.offline":
+    "Could not reach the update server. Check your connection and try again.",
+  "settings.updates.error.permission":
+    "Permission was denied or cancelled while installing the update. Try again or download Bibalak from the release page.",
+  "settings.updates.error.server":
+    "The update server returned an unexpected response. Try again later or download Bibalak from the release page.",
+  "settings.updates.error.signature":
+    "The update signature could not be verified, so it was not installed. Download Bibalak from the release page.",
+  "settings.updates.error.unknown":
+    "Could not complete the update. Try again or download Bibalak from the release page.",
+  "settings.updates.finishingChange": "Finishing your last change…",
   "settings.updates.install": "Update and restart",
   "settings.updates.installing": "Installing…",
+  "settings.updates.installingNotice": "Installing… Bibalak will close and open again.",
+  "settings.updates.later": "Later",
   "settings.updates.noSite":
     "Automatic updates are not available in this build. Get new versions from the Releases page: github.com/crrrowz/bibalak/releases",
   "settings.updates.notAvailable": "In-app updates are only available in the desktop app.",
   "settings.updates.openReleasePage": "Open the release page",
+  "settings.updates.permissionHint.linuxPkg": "You will be asked for your password.",
+  "settings.updates.permissionHint.msi":
+    "Windows will ask for permission. If you say no, open Bibalak again.",
   "settings.updates.portableAvailableAfter": "is out.",
   "settings.updates.portableAvailableBefore": "A new version is out: Bibalak",
   "settings.updates.portableHint":
     "This portable copy does not update itself. Download the new portable ZIP and replace the old files; keep the data folder.",
+  "settings.updates.progressTitle": "Updating Bibalak",
+  "settings.updates.restarting": "Restarting…",
   "settings.updates.title": "Updates",
-  "settings.updates.toastAvailable": "Bibalak {{version}} is available.",
-  "settings.updates.toastView": "View",
+  "settings.updates.tryAgain": "Try again",
   "settings.updates.upToDate": "Bibalak is up to date.",
+  "settings.updates.updateNow": "Update now",
   "shell.skipToContent": "Skip to content",
   "shell.tip.dismiss": "Dismiss tip",
   "shell.tip.jump": "to jump anywhere",

@@ -283,7 +283,6 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol("bibalak-media", |app, request| {
             // Serve files from <app-data>/collection.media/<filename> via MediaStore.
             let uri = request.uri();
@@ -332,6 +331,11 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // Register the updater before any early return so the F15 error
+            // screen can still check and install updates.
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             // The main window is built here, not from the config, so a portable
             // copy can keep the webview profile (language, layout) in its own
             // data folder instead of the OS one.
@@ -603,6 +607,8 @@ pub fn run() {
             commands::app::get_startup_error,
             commands::app::app_info,
             commands::app::is_portable,
+            commands::app::install_kind,
+            commands::app::save_window_state,
             commands::app::pick_open_path,
             commands::app::pick_save_path,
             commands::deck::list_decks,

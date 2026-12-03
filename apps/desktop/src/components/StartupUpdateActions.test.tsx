@@ -52,9 +52,10 @@ function renderGate() {
 
 describe("StartupUpdateActions (F15): the update-to-open screen is not a dead end", () => {
   beforeEach(() => {
-    useUpdateCheck.setState({ checking: false, result: null });
+    useUpdateCheck.getState().resetForTests?.();
     vi.mocked(updateManifestUrl).mockReturnValue("https://example.test/latest.json");
     vi.spyOn(platform.updater, "isPortable").mockResolvedValue(false);
+    vi.spyOn(platform.updater, "installKind").mockResolvedValue("nsis");
   });
 
   afterEach(() => {
@@ -62,16 +63,23 @@ describe("StartupUpdateActions (F15): the update-to-open screen is not a dead en
     setLocale("en");
   });
 
-  it("checks for an update on its own and installs and restarts from the screen", async () => {
+  it("checks for an update on its own and downloads, installs, and restarts from the screen", async () => {
     mockInvoke();
     const check = vi
       .spyOn(platform.updater, "check")
       .mockResolvedValue({ version: "1.2.1", notes: "Card Studio" });
-    const install = vi
-      .spyOn(platform.updater, "downloadAndInstall")
+    const download = vi
+      .spyOn(platform.updater, "download")
       .mockImplementation(async (onProgress) => {
-        onProgress?.({ kind: "progress", downloadedBytes: 50, contentLength: 100 } as never);
+        onProgress?.({
+          kind: "progress",
+          chunkLength: 50,
+          downloadedBytes: 50,
+          contentLength: 100,
+        });
+        onProgress?.({ kind: "finished" });
       });
+    const install = vi.spyOn(platform.updater, "install").mockResolvedValue();
     const relaunch = vi.spyOn(platform.updater, "relaunch").mockResolvedValue();
 
     renderGate();
@@ -79,8 +87,9 @@ describe("StartupUpdateActions (F15): the update-to-open screen is not a dead en
     expect(await screen.findByText(/Bibalak 1\.2\.1 is available/i)).toBeInTheDocument();
     expect(check).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: /Update and restart/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Update and restart/i }));
     await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+    expect(download).toHaveBeenCalledTimes(1);
     expect(install).toHaveBeenCalledTimes(1);
   });
 
@@ -100,13 +109,15 @@ describe("StartupUpdateActions (F15): the update-to-open screen is not a dead en
     expect(openPage.mock.calls[0]![0]).toMatch(/github\.com\/.+\/releases\/latest$/);
   });
 
-  it("shows a check error and keeps the download page", async () => {
+  it("shows a mapped check error and keeps the download page", async () => {
     mockInvoke();
-    vi.spyOn(platform.updater, "check").mockRejectedValue(new Error("offline"));
+    vi.spyOn(platform.updater, "check").mockRejectedValue(
+      new Error("error sending request: timed out"),
+    );
 
     renderGate();
 
-    expect(await screen.findByText("offline")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/connection/i);
     expect(screen.getByRole("button", { name: /Download from the website/i })).toBeInTheDocument();
   });
 
@@ -141,14 +152,30 @@ describe("StartupUpdateActions (F15): the update-to-open screen is not a dead en
     mockInvoke();
     vi.spyOn(platform.updater, "isPortable").mockResolvedValue(true);
     vi.spyOn(platform.updater, "check").mockResolvedValue({ version: "1.2.1" });
-    const install = vi.spyOn(platform.updater, "downloadAndInstall");
+    const download = vi.spyOn(platform.updater, "download");
+    const install = vi.spyOn(platform.updater, "install");
 
     renderGate();
 
     expect(await screen.findByText(/Bibalak 1\.2\.1 is available/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Update and restart/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Open the release page/i })).toBeInTheDocument();
+    expect(download).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when isPortable rejects on the startup error screen (UPD-11)", async () => {
+    mockInvoke();
+    vi.spyOn(platform.updater, "isPortable").mockRejectedValue(new Error("ipc failed"));
+    vi.spyOn(platform.updater, "check").mockResolvedValue({ version: "1.2.1" });
+    const download = vi.spyOn(platform.updater, "download");
+
+    renderGate();
+
+    expect(await screen.findByText(/Bibalak 1\.2\.1 is available/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Update and restart/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open the release page/i })).toBeInTheDocument();
+    expect(download).not.toHaveBeenCalled();
   });
 
   it("the open-failed screen offers the data folder but no update check", async () => {

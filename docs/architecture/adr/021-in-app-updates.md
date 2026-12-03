@@ -80,15 +80,34 @@ download website.
   "A new version is out" and a button that opens the release page
   (`platform.updater.isPortable()` → Rust `is_portable`,
   `platform.updater.openReleasePage()`).
-- **Check on start:** at most once a day, only while the "check on start"
-  setting is on (default on, `localStorage` `keepsake-update-auto-check`;
-  last check in `keepsake-update-last-check`). A found update shows a toast
-  that opens Settings → Updates; a failed start-up check stays silent.
-  Nothing downloads or installs before the user clicks "Update and restart".
-- **Release rules that keep updates working:** the release must be
-  published (not a draft) and must never be marked as a pre-release when it
-  is meant for everyone; a pre-release is never `latest`. A signed build
-  that ends without `latest.json` fails the release job.
+- **Check on start & automatic install:** When "Check for updates
+  when Bibalak starts" (`keepsake-update-auto-check`, default on) is enabled,
+  the app checks on every start after onboarding closes (the once-a-day
+  `keepsake-update-last-check` throttle is removed). Failed start-up checks
+  stay silent (`console.warn` only). When an update is found:
+  - If "Install updates automatically" (`keepsake-update-auto-install`, default
+    off) is on and the copy is confirmed non-portable (`isPortable() === false`,
+    fail-closed on errors), the progress dialog opens immediately and downloads
+    and installs the update.
+  - Otherwise, an Update prompt dialog displays formatted release notes,
+    `install_kind` elevation/password hints (for `.msi`, `.deb`, `.rpm`), and
+    **Update now** / **Later** (or **Open the release page** for portable
+    copies).
+- **Split download & install, single store, safe exit:**
+  `platform.updater` exposes `check()` (30 s timeout), `download(onProgress)`,
+  `install()`, `cancelDownload()`, and `installKind()` (Rust `install_kind`
+  from `tauri::utils::platform::bundle_type()`, main window only), replacing
+  `downloadAndInstall`. One zustand store (`updateCheck.ts`) owns the `Update`
+  resource and refuses concurrent checks while downloading/installing. On
+  Windows, `desktopPlatform.updater.install()` invokes `save_window_state`
+  (calling `window_state::save_on_exit`) before launching the installer so
+  window geometry is saved before the installer exits the process; the UI also
+  waits until `queryClient.isMutating() === 0` before calling `install()`.
+- **Release rules that keep updates working:**
+  - The release must be published (not a draft), and every stable release must be published as **Latest** (never marked as a pre-release). A signed build that ends without `latest.json` or fails `scripts/release/verify-manifest.mjs` fails `finalize-checksums` before `publish` runs.
+  - **GitHub `latest.json` stays published for every release even after `DOWNLOAD_SITE` exists**, so older installs continue to resolve `releases/latest/download/latest.json`.
+  - **The public repository (`crrrowz/bibalak`) is never renamed, moved, or deleted**, because existing binaries bake that URL in.
+  - **Never rotate the updater signing key without a bridge release** signed by the old key that ships the new `pubkey` in `tauri.conf.json`.
 - v1.0.0 has no endpoint: its users update to 1.1.0 by hand once.
 - When the website exists, setting `DOWNLOAD_SITE` moves the source there
-  again with no code change.
+  for new builds with no code change, while GitHub Releases keeps serving `latest.json` for older copies.

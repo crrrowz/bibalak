@@ -53,10 +53,19 @@ describe("tauri per-window command capabilities (H1)", () => {
     expect(declared.length).toBe(registered.length);
   });
 
-  it("exposes is_portable to the main window only, for the portable update branch (UPD1)", () => {
+  it("exposes is_portable, install_kind, and save_window_state to the main window only (UPD1, UPD2-B)", () => {
     expect(registeredCommands()).toContain("is_portable");
+    expect(registeredCommands()).toContain("install_kind");
+    expect(registeredCommands()).toContain("save_window_state");
     expect(defaultCap.permissions).toContain("allow-is-portable");
+    expect(defaultCap.permissions).toContain("allow-install-kind");
+    expect(defaultCap.permissions).toContain("allow-save-window-state");
+    expect(defaultCap.permissions).toContain("updater:allow-download");
+    expect(defaultCap.permissions).toContain("updater:allow-install");
+    expect(defaultCap.permissions).not.toContain("updater:allow-download-and-install");
     expect(quickAddCap.permissions).not.toContain("allow-is-portable");
+    expect(quickAddCap.permissions).not.toContain("allow-install-kind");
+    expect(quickAddCap.permissions).not.toContain("allow-save-window-state");
   });
 
   it("grants all app commands to the main window and removes raw dialog plugin access", () => {
@@ -114,7 +123,11 @@ describe("tauri per-window command capabilities (H1)", () => {
       "allow-pick-open-path",
       "allow-pick-save-path",
       "dialog:default",
+      "updater:allow-download",
+      "updater:allow-install",
       "updater:allow-download-and-install",
+      "allow-install-kind",
+      "allow-save-window-state",
       "process:allow-restart",
     ]) {
       expect(quickAddCap.permissions).not.toContain(forbidden);

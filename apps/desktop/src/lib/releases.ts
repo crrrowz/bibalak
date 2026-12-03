@@ -42,9 +42,13 @@ export const UPDATER_SIGNED: boolean =
 /** URL of the update manifest, or `null` when this build cannot update itself. */
 export function updateManifestUrl(
   site: string | null = DOWNLOAD_SITE,
-  signed: boolean = UPDATER_SIGNED,
+  signed?: boolean,
 ): string | null {
-  if (!signed) return null;
+  const isSigned =
+    signed ??
+    (UPDATER_SIGNED ||
+      Boolean((globalThis as Record<string, unknown>).__BIBALAK_PREVIEW_UPDATER__));
+  if (!isSigned) return null;
   const origin = parseDownloadSite(site);
   return origin ? `${origin}/download/latest.json` : GITHUB_LATEST_JSON;
 }

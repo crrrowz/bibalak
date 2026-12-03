@@ -1627,7 +1627,8 @@ fn sri_flag_roundtrips_remote_images_flag_and_note_html_verbatim() {
     assert!(reimported2.notes.iter().all(|n| n.fields[0] == html_front));
 
     // Toggling keepsakeRemoteImages on an unasked deck and resetting it back to None
-    // produces a byte-identical .apkg export (including raw note HTML).
+    // produces an equivalent .apkg export (including raw note HTML), differing at most
+    // in col.mod / col.scm wall-clock export timestamps.
     let apkg3 = dir.path().join("remote_flag_3.apkg");
     let mut toggled_and_reset = clean_model.clone();
     for d in &mut toggled_and_reset.decks {
@@ -1637,11 +1638,94 @@ fn sri_flag_roundtrips_remote_images_flag_and_note_html_verbatim() {
         }
     }
     bibalak_ankifmt::write_apkg(&toggled_and_reset, &apkg3, None).unwrap();
-    assert_eq!(
-        std::fs::read(&apkg2).unwrap(),
-        std::fs::read(&apkg3).unwrap(),
-        "clearing keepsakeRemoteImages must restore byte-identical .apkg output"
+    assert_apkg_content_eq(&apkg2, &apkg3);
+}
+
+fn assert_apkg_content_eq(a: &std::path::Path, b: &std::path::Path) {
+    let dir = tempfile::tempdir().unwrap();
+    let (db_a, entries_a) = unpack_apkg_for_compare(a, &dir.path().join("a.anki2"));
+    let (db_b, entries_b) = unpack_apkg_for_compare(b, &dir.path().join("b.anki2"));
+    assert_eq!(entries_a, entries_b, "non-SQLite .apkg zip entries differ");
+
+    let conn_a = rusqlite::Connection::open(&db_a).unwrap();
+    let conn_b = rusqlite::Connection::open(&db_b).unwrap();
+
+    let schema = |conn: &rusqlite::Connection| -> Vec<(String, String, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let schema_a = schema(&conn_a);
+    assert_eq!(schema_a, schema(&conn_b), "collection.anki2 schema differs");
+
+    for (obj_type, table, _) in schema_a {
+        if obj_type != "table" {
+            continue;
+        }
+        assert_eq!(
+            dump_table_rows(&conn_a, &table),
+            dump_table_rows(&conn_b, &table),
+            "table `{table}` differs between .apkg exports"
+        );
+    }
+}
+
+fn unpack_apkg_for_compare(
+    apkg: &std::path::Path,
+    db_out: &std::path::Path,
+) -> (std::path::PathBuf, Vec<(String, Vec<u8>)>) {
+    use std::io::Read;
+
+    let file = std::fs::File::open(apkg).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    let mut entries = Vec::new();
+    let mut saw_db = false;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "collection.anki2" {
+            std::fs::write(db_out, bytes).unwrap();
+            saw_db = true;
+        } else {
+            entries.push((name, bytes));
+        }
+    }
+    assert!(saw_db, "missing collection.anki2 in {}", apkg.display());
+    entries.sort_by(|x, y| x.0.cmp(&y.0));
+    (db_out.to_path_buf(), entries)
+}
+
+fn dump_table_rows(conn: &rusqlite::Connection, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let pragma = format!("PRAGMA table_info(\"{}\")", table.replace('"', "\"\""));
+    let mut col_stmt = conn.prepare(&pragma).unwrap();
+    let cols: Vec<String> = col_stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|col| !(table == "col" && (col == "mod" || col == "scm")))
+        .map(|col| format!("\"{}\"", col.replace('"', "\"\"")))
+        .collect();
+    let sql = format!(
+        "SELECT {} FROM \"{}\" ORDER BY rowid",
+        cols.join(", "),
+        table.replace('"', "\"\"")
     );
+    let mut stmt = conn.prepare(&sql).unwrap();
+    let count = stmt.column_count();
+    stmt.query_map([], |row| {
+        (0..count)
+            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
 }
 
 #[test]

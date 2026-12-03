@@ -188,3 +188,11 @@ export function formatDate(
 ): string {
   return new Intl.DateTimeFormat(INTL_TAG[locale], options).format(date);
 }
+
+/** Format byte count in MB with one decimal in the active app locale (`12.3 MB` / `12.3 م.ب`). */
+export function formatBytes(bytes: number, locale: Locale = getLocale()): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  const mb = safe / (1024 * 1024);
+  const unit = LOCALES[locale]?.["common.size.mb"] ?? LOCALES.en?.["common.size.mb"] ?? "MB";
+  return `${formatNumber(mb, { minimumFractionDigits: 1, maximumFractionDigits: 1 }, locale)} ${unit}`;
+}

@@ -1549,27 +1549,59 @@ export const ar: Record<LocaleKey, string> & Record<string, string> = {
   "settings.title": "الإعدادات",
   "settings.updates.availableAfter": "متاح.",
   "settings.updates.availableBefore": "الإصدار",
-  "settings.updates.autoCheck": "التحقق من التحديثات عند تشغيل Bibalak (مرة في اليوم على الأكثر)",
+  "settings.updates.autoCheck": "التحقق من التحديثات عند تشغيل Bibalak",
+  "settings.updates.autoInstall": "تثبيت التحديثات تلقائيًا",
+  "settings.updates.autoInstallDisabledOff":
+    "فعّل التحقق من التحديثات عند التشغيل لتثبيت التحديثات تلقائيًا.",
+  "settings.updates.autoInstallDisabledPortable": "النسخ المحمولة لا تثبّت التحديثات تلقائيًا.",
+  "settings.updates.autoInstallHint":
+    "عند العثور على تحديث عند التشغيل، ينزّله Bibalak ويثبّته ويعيد التشغيل مع عرض التقدّم.",
   "settings.updates.buildStamp": "البناء {{sha}} · {{date}}",
+  "settings.updates.bytesDownloaded": "تم تنزيل {{done}}",
+  "settings.updates.bytesOf": "{{done}} من {{total}}",
   "settings.updates.check": "التحقق من التحديثات",
   "settings.updates.checking": "جارٍ التحقق…",
   "settings.updates.current": "الإصدار الحالي:",
+  "settings.updates.details": "التفاصيل",
+  "settings.updates.dialogCurrent": "لديك الإصدار {{current}}.",
+  "settings.updates.dialogTitle": "Bibalak {{version}} جاهز",
   "settings.updates.download": "افتح صفحة التنزيل ←",
   "settings.updates.downloading": "جارٍ التنزيل… {{percent}}%",
+  "settings.updates.downloadingTitle": "جارٍ تنزيل التحديث…",
+  "settings.updates.error.noBuild":
+    "لا يتوفّر ملف تحديث لهذا النظام حاليًا. نزّل Bibalak من صفحة الإصدار.",
+  "settings.updates.error.offline":
+    "تعذّر الوصول إلى خادم التحديثات. تحقّق من اتصالك وحاول مجددًا.",
+  "settings.updates.error.permission":
+    "رُفض الإذن أو أُلغي أثناء تثبيت التحديث. حاول مجددًا أو نزّل Bibalak من صفحة الإصدار.",
+  "settings.updates.error.server":
+    "أعاد خادم التحديثات استجابة غير متوقعة. حاول لاحقًا أو نزّل Bibalak من صفحة الإصدار.",
+  "settings.updates.error.signature":
+    "تعذّر التحقق من توقيع التحديث، لذا لم يُثبّت. نزّل Bibalak من صفحة الإصدار.",
+  "settings.updates.error.unknown":
+    "تعذّر إكمال التحديث. حاول مجددًا أو نزّل Bibalak من صفحة الإصدار.",
+  "settings.updates.finishingChange": "جارٍ إنهاء آخر تعديل…",
   "settings.updates.install": "التحديث وإعادة التشغيل",
   "settings.updates.installing": "جارٍ التثبيت…",
+  "settings.updates.installingNotice": "جارٍ التثبيت… سيُغلق Bibalak ويُفتح من جديد.",
+  "settings.updates.later": "لاحقًا",
   "settings.updates.noSite":
     "التحديث التلقائي غير متاح في هذه النسخة. نزّل الإصدارات الجديدة من صفحة الإصدارات: github.com/crrrowz/bibalak/releases",
   "settings.updates.notAvailable": "التحديثات داخل التطبيق متاحة في تطبيق سطح المكتب فقط.",
   "settings.updates.openReleasePage": "افتح صفحة الإصدار",
+  "settings.updates.permissionHint.linuxPkg": "سيُطلب منك إدخال كلمة المرور.",
+  "settings.updates.permissionHint.msi":
+    "سيطلب Windows إذنًا للتثبيت. إذا رفضت، افتح Bibalak مرة أخرى.",
   "settings.updates.portableAvailableAfter": "متاح.",
   "settings.updates.portableAvailableBefore": "صدر إصدار جديد: Bibalak",
   "settings.updates.portableHint":
     "هذه النسخة المحمولة لا تحدّث نفسها. نزّل ملف ZIP المحمول الجديد واستبدل الملفات القديمة، واحتفظ بمجلد البيانات.",
+  "settings.updates.progressTitle": "تحديث Bibalak",
+  "settings.updates.restarting": "جارٍ إعادة التشغيل…",
   "settings.updates.title": "التحديثات",
-  "settings.updates.toastAvailable": "Bibalak {{version}} متاح.",
-  "settings.updates.toastView": "عرض",
+  "settings.updates.tryAgain": "المحاولة مجددًا",
   "settings.updates.upToDate": "Bibalak محدّث.",
+  "settings.updates.updateNow": "التحديث الآن",
   "shell.skipToContent": "تخطَّ إلى المحتوى",
   "shell.tip.dismiss": "إخفاء التلميح",
   "shell.tip.jump": "للانتقال إلى أي مكان",

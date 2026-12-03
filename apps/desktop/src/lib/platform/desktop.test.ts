@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { openPath as tauriOpenPath, openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
+import { check as tauriCheckUpdate } from "@tauri-apps/plugin-updater";
 import { desktopPlatform } from "./desktop";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -10,6 +11,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(async () => {}),
   openPath: vi.fn(async () => {}),
+}));
+
+vi.mock("@tauri-apps/plugin-updater", () => ({
+  check: vi.fn(),
 }));
 
 describe("desktopPlatform updater install kind and release page (UPD1)", () => {
@@ -51,6 +56,57 @@ describe("desktopPlatform updater install kind and release page (UPD1)", () => {
     await desktopPlatform.updater.openReleasePage(url);
     expect(openSpy).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
     expect(tauriOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it("checks with 30s timeout and splits download, install, cancelDownload, and installKind (UPD2-B)", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const downloadSpy = vi.fn(
+      async (onEvent?: (ev: { event: string; data?: Record<string, unknown> }) => void) => {
+        onEvent?.({ event: "Started", data: { contentLength: 200 } });
+        onEvent?.({ event: "Progress", data: { chunkLength: 100 } });
+        onEvent?.({ event: "Finished" });
+      },
+    );
+    const installSpy = vi.fn(async () => {});
+    const closeSpy = vi.fn(async () => {});
+    vi.mocked(tauriCheckUpdate).mockResolvedValueOnce({
+      version: "1.3.0",
+      body: "Notes",
+      date: "2026-12-03",
+      download: downloadSpy,
+      install: installSpy,
+      close: closeSpy,
+    } as never);
+
+    const update = await desktopPlatform.updater.check();
+    expect(tauriCheckUpdate).toHaveBeenCalledWith({ timeout: 30_000 });
+    expect(update).not.toBeNull();
+    expect(update).not.toBe("not-available");
+    if (!update || update === "not-available") throw new Error("expected update");
+
+    const events: unknown[] = [];
+    await desktopPlatform.updater.download((p) => events.push(p), update.resource);
+    expect(events).toEqual([
+      { kind: "started", contentLength: 200 },
+      { kind: "progress", chunkLength: 100, downloadedBytes: 100, contentLength: 200 },
+      { kind: "finished" },
+    ]);
+
+    await desktopPlatform.updater.install(update.resource);
+    expect(tauriInvoke).toHaveBeenCalledWith("save_window_state");
+    expect(installSpy).toHaveBeenCalledTimes(1);
+
+    await desktopPlatform.updater.cancelDownload(update.resource);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    vi.mocked(tauriInvoke).mockResolvedValueOnce("msi");
+    await expect(desktopPlatform.updater.installKind()).resolves.toBe("msi");
+    expect(tauriInvoke).toHaveBeenCalledWith("install_kind", undefined);
+  });
+
+  it("returns unknown installKind outside Tauri without calling invoke", async () => {
+    await expect(desktopPlatform.updater.installKind()).resolves.toBe("unknown");
+    expect(tauriInvoke).not.toHaveBeenCalled();
   });
 });
 

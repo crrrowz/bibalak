@@ -23,7 +23,16 @@ vi.mock("@/lib/platform", () => ({
     window: null,
     globalShortcut: null,
     notifications: null,
-    updater: { check: vi.fn(), downloadAndInstall: vi.fn(), relaunch: vi.fn() },
+    updater: {
+      check: vi.fn(),
+      download: vi.fn(),
+      install: vi.fn(),
+      cancelDownload: vi.fn(),
+      relaunch: vi.fn(),
+      isPortable: vi.fn(),
+      installKind: vi.fn(),
+      openReleasePage: vi.fn(),
+    },
   },
 }));
 

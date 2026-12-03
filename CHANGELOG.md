@@ -9,13 +9,21 @@ up to 0.1.0-beta.3 are Synapse's history.
 
 ## [Unreleased]
 
-## [1.2.1] - 2026-12-03
+## [1.3.0] - 2026-12-03
 
-The `v1.2.0` tag was created but never published (its release build failed
-checks); 1.2.1 is the first release with these changes.
+The `v1.2.0` and `v1.2.1` tags were never published; 1.3.0 is the first
+release with the changes below.
 
 ### Added
 
+- **Update prompt on start and automatic install (UPD2-B):** when an update
+  is ready, Bibalak asks right away on start, with readable release notes and
+  a warning when Windows (`.msi`) or Linux (`.deb`/`.rpm`) will ask for
+  permission. A new option in Settings → Updates, "Install updates
+  automatically", downloads and installs it with a progress window (MB and %,
+  installing, restarting) and a Cancel button. Errors are translated and can
+  be retried. The window size is saved before the installer closes the app,
+  and portable copies never install over themselves.
 - **Card Studio for note types (NTR0–NTR7, D57):** one screen to design a
   note type: the card is the largest thing on screen, with Card, Design,
   Fields and Code tabs. Design: pick a layout with side-by-side previews,
@@ -58,6 +66,10 @@ checks); 1.2.1 is the first release with these changes.
 
 ### Changed
 
+- **Release builds check their update files (UPD2-A):** a release now stops
+  before publishing if `latest.json` is missing a platform or any update file
+  is not signed with the app's key, and the live update link is checked after
+  publishing.
 - **Deck options Advanced view redesigned (F3):** chip-based learning/relearning
   steps with unit selectors (`s`/`m`/`h`/`d`) and live cadence preview,
   human-readable max-interval presets, plain descriptions, and inline
@@ -73,6 +85,10 @@ checks); 1.2.1 is the first release with these changes.
 
 ### Fixed
 
+- **"Update Bibalak to open this collection" was a dead end (F15):** the
+  screen shown when the collection is newer than the app now checks for an
+  update, installs it and restarts, and also offers the download page and
+  the data folder. It never changes the collection.
 - **Remote images are blocked by default (D56, ADR-044):** cards and the
   editor no longer load images from the internet until you allow them for
   that deck (banner, Deck options or Settings → Privacy); http images never

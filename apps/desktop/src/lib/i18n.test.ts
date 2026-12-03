@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getLocale, setLocale, t, tn } from "./i18n";
+import { formatBytes, getLocale, setLocale, t, tn } from "./i18n";
 import { en } from "@/locales/en";
 import { ar } from "@/locales/ar";
 
@@ -31,6 +31,16 @@ describe("locale switching", () => {
 
   it("interpolates variables", () => {
     expect(t("app.version", { version: "1.2" })).toBe("v1.2");
+  });
+
+  it("formats bytes in MB with one decimal in EN and AR using Latin digits (UPD2-B)", () => {
+    setLocale("en");
+    expect(formatBytes(12.3 * 1024 * 1024)).toBe("12.3 MB");
+    expect(formatBytes(0)).toBe("0.0 MB");
+
+    setLocale("ar");
+    expect(formatBytes(12.3 * 1024 * 1024)).toBe("12.3 م.ب");
+    expect(formatBytes(0)).toBe("0.0 م.ب");
   });
 });
 

@@ -50,13 +50,22 @@ Installed copies of Bibalak (1.1.0 and later) check
 `https://github.com/crrrowz/bibalak/releases/latest/download/latest.json`.
 `latest` is the newest **published, non-draft, non-prerelease** release, so:
 
-1. The release must be signed: both signing secrets must be set, or the build has no `latest.json` and no `.sig` files. A signed build that ends without `latest.json` fails the workflow on purpose.
-2. **Publish the draft.** Until it is published, no copy sees the update. With `RELEASE_KEEP_DRAFT=true`, click **Publish release** yourself and keep **Set as the latest release** ticked.
+1. The release must be signed: both signing secrets must be set, or the build has no `latest.json` and no `.sig` files. A signed build that ends without `latest.json` or fails `scripts/release/verify-manifest.mjs` fails the release workflow before publishing.
+2. **Publish every stable release as Latest.** Until it is published, no copy sees the update. With `RELEASE_KEEP_DRAFT=true`, click **Publish release** yourself and keep **Set as the latest release** ticked.
 3. **Never mark a release for everyone as a pre-release**, and never mark a pre-release (`v1.2.0-1`) as latest: users would be offered it.
-4. Do not delete or rename `latest.json` or the installer files of the latest release. Each entry points at `https://github.com/crrrowz/bibalak/releases/download/<tag>/<file>`.
-5. Check after publishing: open the `latest.json` link above in a browser; it must show the new version and the per-installer keys (`windows-x86_64-nsis`, `windows-x86_64-msi`, `linux-x86_64-appimage`, `linux-x86_64-deb`, `linux-x86_64-rpm`, `darwin-aarch64-app`, `darwin-x86_64-app`).
+4. **Keep GitHub `latest.json` published for every release** even after a custom `DOWNLOAD_SITE` exists, and **never rename, move, or delete the public repository (`crrrowz/bibalak`)** or delete/rename `latest.json` or installer assets on the latest release. Each entry points at `https://github.com/crrrowz/bibalak/releases/download/<tag>/<file>`.
+5. **Never rotate the updater signing key without a bridge release** signed by the old key that ships the new `pubkey` in `apps/desktop/src-tauri/tauri.conf.json`.
+6. Check after publishing: the workflow runs `node scripts/release/check-live-update.mjs <version>` automatically on non-prerelease tags; you can also run it locally to confirm `latest.json` serves the new version, all 11 installer keys, the expected key id, and `200` responses for every URL.
 
 Forks build without the maintainer secrets: their builds have no update source and say so in **Settings → Updates**.
+
+## Update smoke test
+
+Run this checklist after publishing the first release following any updater change:
+
+- [ ] **Windows (NSIS):** on a clean Windows user account or VM, install the previous version using `Bibalak_<prev>_x64-setup.exe`, open **Settings → Updates → Check for updates**, click **Update and restart**, and verify the app restarts in the new version and the collection opens. Note whether the NSIS language selector dialog appears during the update and confirm collection data and window size survived.
+- [ ] **Windows (MSI):** repeat the same in-app update starting from `Bibalak_<prev>_x64_en-US.msi` (expect a Windows UAC elevation prompt during install) and verify the app restarts in the new version with collection data and window size intact.
+- [ ] **macOS & Linux:** when a machine is at hand, verify one macOS `.app` update and one Linux `AppImage` update end to end.
 
 ## Code signing
 

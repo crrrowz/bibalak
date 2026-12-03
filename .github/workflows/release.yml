@@ -269,13 +269,27 @@ jobs:
             --in updater-json/latest.json \
             --out updater-json/latest.json
           gh release upload "$TAG" updater-json/latest.json --clobber
-      - name: Download release assets and compute SHA256SUMS
+      - name: Download release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           mkdir -p release-assets
           gh release download "${{ github.ref_name }}" --dir release-assets
+      - name: Verify updater manifest and signatures
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_UPDATER_KEY" != "true" ]; then exit 0; fi
+          node scripts/release/verify-manifest.mjs \
+            --tag "${{ github.ref_name }}" \
+            --repository "${{ github.server_url }}/${{ github.repository }}" \
+            --assets release-assets
+      - name: Compute and upload SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
           rm -f release-assets/SHA256SUMS
           (cd release-assets && sha256sum * > SHA256SUMS)
           gh release upload "${{ github.ref_name }}" release-assets/SHA256SUMS --clobber
@@ -304,6 +318,19 @@ jobs:
           else
             gh release edit "$TAG" --draft=false --latest
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !contains(github.ref_name, '-') }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !contains(github.ref_name, '-') }}
+        with:
+          node-version: 26
+      - name: Check live update endpoint
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_UPDATER_KEY" != "true" ]; then exit 0; fi
+          node scripts/release/check-live-update.mjs "${{ github.ref_name }}"
 
   audit:
     name: Security audit

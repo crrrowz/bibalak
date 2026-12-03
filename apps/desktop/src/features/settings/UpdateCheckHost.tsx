@@ -1,44 +1,62 @@
-import { useEffect, useRef } from "react";
-import { t } from "@/lib/i18n";
-import { useOptionalNavigate } from "@/lib/useOptionalNavigate";
-import { useToastStore } from "@/stores/toast";
-import { runStartupUpdateCheck } from "./updateCheck";
+import { QueryClientContext, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useContext, useEffect, useRef } from "react";
+import { ipc } from "@/lib/ipc";
+import { queryKeys } from "@/lib/queryKeys";
+import { useStyle } from "@/stores/style";
+import { UpdateDialog } from "./UpdateDialog";
+import { UpdateProgressDialog } from "./UpdateProgressDialog";
+import { runStartupUpdateCheck, useUpdateCheck } from "./updateCheck";
 
-const SETTINGS_CATEGORY_KEY = "keepsake-settings-category";
+function UpdateCheckWithOnboarding({ queryClient }: { queryClient: QueryClient }) {
+  const style = useStyle((s) => s.style);
+  const started = useRef(false);
+  const { data, isPending, isError } = useQuery({
+    queryKey: queryKeys.motivationState,
+    queryFn: () => ipc.getMotivationState(style),
+  });
+
+  const onboardingClosed = !isPending && (isError || !data || data.onboarding_completed);
+
+  useEffect(() => {
+    if (!onboardingClosed || started.current) return;
+    started.current = true;
+    void runStartupUpdateCheck(queryClient);
+  }, [onboardingClosed, queryClient]);
+
+  return (
+    <>
+      <UpdateDialog
+        onStartInstall={() => void useUpdateCheck.getState().startInstall("host", queryClient)}
+      />
+      <UpdateProgressDialog owner="host" />
+    </>
+  );
+}
 
 /**
- * Runs the quiet update check once when the main window starts (at most once
- * a day, only while "check on start" is on; see `updateCheck.ts`). A found
- * update shows a toast that opens Settings → Updates; nothing is downloaded
- * or installed without the user's click there.
+ * Runs the start-up update check once onboarding is closed and renders the
+ * startup prompt / progress dialogs for the main window (UPD2-B).
  */
 export function UpdateCheckHost() {
-  const navigate = useOptionalNavigate();
+  const queryClient = useContext(QueryClientContext);
   const started = useRef(false);
 
   useEffect(() => {
-    if (started.current) return;
+    if (queryClient || started.current) return;
     started.current = true;
-    void runStartupUpdateCheck().then((update) => {
-      if (!update) return;
-      useToastStore
-        .getState()
-        .push("info", t("settings.updates.toastAvailable", { version: update.version }), {
-          durationMs: 15_000,
-          action: {
-            label: t("settings.updates.toastView"),
-            onClick: () => {
-              try {
-                sessionStorage.setItem(SETTINGS_CATEGORY_KEY, "updates");
-              } catch {
-                // sessionStorage unavailable
-              }
-              navigate?.("/settings");
-            },
-          },
-        });
-    });
-  }, [navigate]);
+    void runStartupUpdateCheck(null);
+  }, [queryClient]);
 
-  return null;
+  if (queryClient) {
+    return <UpdateCheckWithOnboarding queryClient={queryClient} />;
+  }
+
+  return (
+    <>
+      <UpdateDialog
+        onStartInstall={() => void useUpdateCheck.getState().startInstall("host", null)}
+      />
+      <UpdateProgressDialog owner="host" />
+    </>
+  );
 }

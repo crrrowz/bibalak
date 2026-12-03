@@ -1,6 +1,6 @@
 {
   "name": "@bibalak/ui-tokens",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "Design tokens (palette, spacing, radii, motion). Canonical reference shared by Tailwind, charts and any platform-specific UI.",

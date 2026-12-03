@@ -21,9 +21,12 @@ const {
   openPathMock,
   invokeMock,
   updaterCheckMock,
-  updaterDownloadAndInstallMock,
+  updaterDownloadMock,
+  updaterInstallMock,
+  updaterCancelDownloadMock,
   updaterRelaunchMock,
   updaterIsPortableMock,
+  updaterInstallKindMock,
   updaterOpenReleasePageMock,
   notifIsGrantedMock,
   notifRequestPermissionMock,
@@ -37,13 +40,16 @@ const {
   updaterCheckMock: vi.fn<
     () => Promise<{ version: string; notes?: string; date?: string } | null | "not-available">
   >(async () => null),
-  updaterDownloadAndInstallMock: vi.fn<
+  updaterDownloadMock: vi.fn<
     (
       onProgress?: (p: { kind: string; downloadedBytes?: number; contentLength?: number }) => void,
     ) => Promise<void>
   >(async () => {}),
+  updaterInstallMock: vi.fn<() => Promise<void>>(async () => {}),
+  updaterCancelDownloadMock: vi.fn<() => Promise<void>>(async () => {}),
   updaterRelaunchMock: vi.fn<() => Promise<void>>(async () => {}),
   updaterIsPortableMock: vi.fn<() => Promise<boolean>>(async () => false),
+  updaterInstallKindMock: vi.fn<() => Promise<"nsis">>(async () => "nsis"),
   updaterOpenReleasePageMock: vi.fn<(url: string) => Promise<void>>(async () => {}),
   notifIsGrantedMock: vi.fn<() => Promise<boolean>>(async () => true),
   notifRequestPermissionMock: vi.fn<() => Promise<"granted" | "denied" | "default">>(
@@ -70,15 +76,18 @@ vi.mock("@/lib/platform", () => ({
     },
     updater: {
       check: () => updaterCheckMock(),
-      downloadAndInstall: (
+      download: (
         onProgress?: (p: {
           kind: string;
           downloadedBytes?: number;
           contentLength?: number;
         }) => void,
-      ) => updaterDownloadAndInstallMock(onProgress),
+      ) => updaterDownloadMock(onProgress),
+      install: () => updaterInstallMock(),
+      cancelDownload: () => updaterCancelDownloadMock(),
       relaunch: () => updaterRelaunchMock(),
       isPortable: () => updaterIsPortableMock(),
+      installKind: () => updaterInstallKindMock(),
       openReleasePage: (url: string) => updaterOpenReleasePageMock(url),
     },
   },
@@ -151,11 +160,14 @@ describe("SettingsScreen (Q2)", () => {
     openPathMock.mockReset().mockResolvedValue(undefined);
     invokeMock.mockReset();
     updaterCheckMock.mockReset().mockResolvedValue(null);
-    updaterDownloadAndInstallMock.mockReset().mockResolvedValue(undefined);
+    updaterDownloadMock.mockReset().mockResolvedValue(undefined);
+    updaterInstallMock.mockReset().mockResolvedValue(undefined);
+    updaterCancelDownloadMock.mockReset().mockResolvedValue(undefined);
     updaterRelaunchMock.mockReset().mockResolvedValue(undefined);
     updaterIsPortableMock.mockReset().mockResolvedValue(false);
+    updaterInstallKindMock.mockReset().mockResolvedValue("nsis");
     updaterOpenReleasePageMock.mockReset().mockResolvedValue(undefined);
-    useUpdateCheck.setState({ autoCheck: true, checking: false, result: null });
+    useUpdateCheck.getState().resetForTests?.();
     notifIsGrantedMock.mockReset().mockResolvedValue(true);
     notifRequestPermissionMock.mockReset().mockResolvedValue("granted");
     notifSendMock.mockReset().mockResolvedValue(undefined);
@@ -793,22 +805,22 @@ describe("SettingsScreen (Q2)", () => {
       "https://bibalak.example/download/latest.json",
     );
 
-    let resolveInstall!: () => void;
+    let resolveDownload!: () => void;
     updaterCheckMock
       .mockResolvedValueOnce({ version: "1.2.0", notes: "Faster study queue" })
       .mockResolvedValueOnce(null)
-      .mockRejectedValueOnce(new Error("Network error"))
+      .mockRejectedValueOnce(new Error("error sending request: timed out"))
       .mockResolvedValueOnce({ version: "1.2.1" });
-    updaterDownloadAndInstallMock
+    updaterDownloadMock
       .mockImplementationOnce(
         (onProgress) =>
           new Promise<void>((resolve) => {
             onProgress?.({ kind: "started", contentLength: 200 });
             onProgress?.({ kind: "progress", downloadedBytes: 100, contentLength: 200 });
-            resolveInstall = resolve;
+            resolveDownload = resolve;
           }),
       )
-      .mockRejectedValueOnce(new Error("Signature mismatch"));
+      .mockRejectedValueOnce(new Error("minisign verification failed"));
 
     renderScreen();
 
@@ -818,28 +830,31 @@ describe("SettingsScreen (Q2)", () => {
     expect(await screen.findByText(/is available\./)).toBeInTheDocument();
     expect(screen.getByText("1.2.0")).toBeInTheDocument();
     expect(screen.getByText("Faster study queue")).toBeInTheDocument();
-    expect(updaterDownloadAndInstallMock).not.toHaveBeenCalled();
+    expect(updaterDownloadMock).not.toHaveBeenCalled();
+    expect(updaterInstallMock).not.toHaveBeenCalled();
     expect(updaterRelaunchMock).not.toHaveBeenCalled();
 
-    // Explicit click on Install and restart -> shows progress then relaunches
-    await user.click(screen.getByRole("button", { name: "Update and restart" }));
-    expect(await screen.findByText("Downloading… 50%")).toBeInTheDocument();
-    resolveInstall();
+    // Explicit click on Update and restart -> opens Progress dialog, installs, relaunches
+    await user.click(await screen.findByRole("button", { name: "Update and restart" }));
+    expect(await screen.findByText("50%")).toBeInTheDocument();
+    resolveDownload();
+    await waitFor(() => expect(updaterInstallMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(updaterRelaunchMock).toHaveBeenCalledTimes(1));
+    useUpdateCheck.getState().resetForTests?.();
 
     // Up-to-date (also covers older/equal manifests since the plugin filters them to null)
     await user.click(screen.getByRole("button", { name: "Check for updates" }));
     expect(await screen.findByText("Bibalak is up to date.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update and restart" })).not.toBeInTheDocument();
 
-    // Check error -> role="alert"
+    // Check error -> role="alert" with translated error
     await user.click(screen.getByRole("button", { name: "Check for updates" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Network error");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/connection/i);
 
-    // Install error -> role="alert" and no relaunch
+    // Download error -> role="alert" inside Progress dialog and no relaunch
     await user.click(screen.getByRole("button", { name: "Check for updates" }));
     await user.click(await screen.findByRole("button", { name: "Update and restart" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Signature mismatch");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/signature/i);
     expect(updaterRelaunchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -864,7 +879,8 @@ describe("SettingsScreen (Q2)", () => {
     expect(updaterOpenReleasePageMock).toHaveBeenCalledWith(
       "https://github.com/crrrowz/bibalak/releases/tag/v1.1.0",
     );
-    expect(updaterDownloadAndInstallMock).not.toHaveBeenCalled();
+    expect(updaterDownloadMock).not.toHaveBeenCalled();
+    expect(updaterInstallMock).not.toHaveBeenCalled();
     expect(updaterRelaunchMock).not.toHaveBeenCalled();
   });
 
@@ -879,7 +895,7 @@ describe("SettingsScreen (Q2)", () => {
     renderScreen();
 
     const toggle = await screen.findByRole("switch", {
-      name: "Check for updates when Bibalak starts (at most once a day)",
+      name: "Check for updates when Bibalak starts",
     });
     expect(toggle).toHaveAttribute("aria-checked", "true");
     await user.click(toggle);
