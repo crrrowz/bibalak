@@ -49,6 +49,13 @@ export function updateManifestUrl(
   return origin ? `${origin}/download/latest.json` : GITHUB_LATEST_JSON;
 }
 
+/** Page where a user downloads the newest version (no version known yet). */
+export function latestReleasePageUrl(site: string | null = DOWNLOAD_SITE): string {
+  const origin = parseDownloadSite(site);
+  if (origin) return `${origin}/download`;
+  return `${GITHUB_REPOSITORY_URL}/releases/latest`;
+}
+
 /** Page where a user downloads a given version. */
 export function releasePageUrl(version: string, site: string | null = DOWNLOAD_SITE): string {
   const origin = parseDownloadSite(site);

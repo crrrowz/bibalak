@@ -6,6 +6,7 @@ import { platform } from "@/lib/platform";
 import { queryKeys } from "@/lib/queryKeys";
 import { formatNumber, t } from "@/lib/i18n";
 import { Logo } from "@/components/Logo";
+import { StartupUpdateActions } from "@/components/StartupUpdateActions";
 
 export interface StartupErrorInfo {
   kind: "schema_too_new" | "open_failed";
@@ -55,6 +56,7 @@ export function StartupErrorScreen({ error }: { error: StartupErrorInfo }) {
                   {error.message}
                 </p>
               ) : null}
+              <StartupUpdateActions canUpdate={isTooNew} />
             </div>
           </div>
         </div>

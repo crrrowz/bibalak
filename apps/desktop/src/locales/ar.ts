@@ -3194,6 +3194,11 @@ export const ar: Record<LocaleKey, string> & Record<string, string> = {
   "safe.openFailed.title": "تعذّر فتح المجموعة",
   "safe.openFailed.body":
     "تعذّر على Bibalak فتح قاعدة بيانات المجموعة بأمان. تحقّق من مجلد البيانات أو استعد نسخة احتياطية حديثة.",
+  "safe.update.available": "الإصدار {{version}} متوفّر.",
+  "safe.update.noneFound": "لم يُعثر على إصدار أحدث. إن صدر للتوّ، فنزّله من الموقع.",
+  "safe.update.cannotUpdate": "هذه النسخة لا تحدّث نفسها. نزّل أحدث إصدار من الموقع.",
+  "safe.update.download": "التنزيل من الموقع",
+  "safe.update.openDataFolder": "فتح مجلد البيانات",
   // UXA
   "motivation.today.cardsLeft_zero": "لا توجد بطاقات متبقية اليوم",
   "motivation.today.cardsLeft_one": "تبقّت بطاقة واحدة اليوم",

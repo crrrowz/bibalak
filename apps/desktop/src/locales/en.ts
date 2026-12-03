@@ -2772,6 +2772,13 @@ export const en = {
   "safe.openFailed.title": "Could not open collection",
   "safe.openFailed.body":
     "Bibalak could not open the collection database safely. Check your data folder or restore a recent backup.",
+  "safe.update.available": "Bibalak {{version}} is available.",
+  "safe.update.noneFound":
+    "No newer version was found. If it came out just now, download it from the website.",
+  "safe.update.cannotUpdate":
+    "This copy cannot update itself. Download the newest version from the website.",
+  "safe.update.download": "Download from the website",
+  "safe.update.openDataFolder": "Open data folder",
   // UXA
   "motivation.today.cardsLeft_one": "{{count}} card left today",
   "motivation.today.cardsLeft_other": "{{count}} cards left today",
