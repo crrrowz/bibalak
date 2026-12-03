@@ -38,7 +38,15 @@ describe("TextImportDialog (E4)", () => {
       },
     ]);
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 0 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 0,
+        deck_count: 0,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "getNotetype").mockResolvedValue({
       id: 10,
@@ -141,7 +149,15 @@ describe("TextImportDialog (E4)", () => {
       },
     ]);
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 0 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 0,
+        deck_count: 0,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "getNotetype").mockResolvedValue({
       id: 10,

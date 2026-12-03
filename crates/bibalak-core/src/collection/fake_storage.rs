@@ -12,9 +12,10 @@ use crate::model::{
 };
 use crate::ports::{
     BrowseStore, DeckStore, GameStore, MaintenanceStore, NoteStore, NotetypeStore,
-    ProductivityStore, ProgressStore, StudyStore, SyncStore,
+    PersistedUndoRow, ProductivityStore, ProgressStore, StudyStore, SyncStore, UndoStore,
 };
 use crate::scheduling::CardState;
+use crate::undo::{RowVersion, UndoPayload, MAX_UNDO_AGE_MS, MAX_UNDO_STEPS, MAX_UNDO_TOTAL_BYTES};
 
 /// Minimal in-memory `Storage` fake so the application layer can be tested
 /// without `bibalak-db`. (bibalak-db has its own SQLite-backed tests.)
@@ -39,6 +40,7 @@ pub struct FakeStorage {
     pub(crate) unbury_calls: std::sync::Arc<AtomicUsize>,
     pub(crate) last_unbury_day: Mutex<Option<i32>>,
     pub(crate) rollover_hour: Mutex<Option<u8>>,
+    pub(crate) remote_images_policy: Mutex<crate::ipc::RemoteImagesPolicy>,
     pub(crate) undo_answer_calls: std::sync::Arc<AtomicUsize>,
     pub(crate) media_ref_counts: Mutex<Vec<(String, u32)>>,
     pub(crate) media_ref_counts_by_query:
@@ -50,6 +52,7 @@ pub struct FakeStorage {
     pub(crate) progress_ledger: std::sync::Arc<Mutex<Vec<crate::progress::ProgressLedgerEntry>>>,
     pub(crate) applied_revlogs: std::sync::Arc<Mutex<Vec<i64>>>,
     pub(crate) cards: Mutex<Vec<Card>>,
+    pub(crate) card_snoozes: Mutex<std::collections::HashMap<i64, i64>>,
     pub(crate) revlogs: Mutex<Vec<Revlog>>,
     pub(crate) next_uuid: AtomicUsize,
     pub(crate) task_lists: Mutex<Vec<crate::productivity::TaskList>>,
@@ -75,6 +78,15 @@ pub struct FakeStorage {
     // ── Motivation (16d, ADR-027) ────────────────────────────────────────────
     pub(crate) motivation_settings: Mutex<Vec<crate::motivation::MotivationSettingsRow>>,
     pub(crate) monthly_badges: Mutex<Vec<crate::motivation::MonthlyBadgeRow>>,
+    // ── Undo journal (ADR-041) ───────────────────────────────────────────────
+    pub(crate) undo_journal: Mutex<Vec<PersistedUndoRow>>,
+    pub(crate) next_undo_id: AtomicUsize,
+    // ── Note types (NTR2-META) ───────────────────────────────────────────────
+    pub(crate) notetypes_list: Mutex<Vec<Notetype>>,
+    pub(crate) notetype_fields_map: Mutex<std::collections::HashMap<i64, Vec<Field>>>,
+    pub(crate) notetype_templates_map: Mutex<std::collections::HashMap<i64, Vec<Template>>>,
+    pub(crate) notetype_note_counts: Mutex<std::collections::HashMap<i64, u32>>,
+    pub(crate) notetype_deck_counts: Mutex<std::collections::HashMap<i64, u32>>,
 }
 
 impl FakeStorage {
@@ -94,6 +106,7 @@ impl DeckStore for FakeStorage {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         };
         self.decks.lock().unwrap().push(deck.clone());
         Ok(deck)
@@ -171,6 +184,17 @@ impl DeckStore for FakeStorage {
         }
     }
 
+    fn set_deck_common(&self, deck_id: i64, common_json: &str, now_ms: i64) -> CoreResult<()> {
+        let mut decks = self.decks.lock().unwrap();
+        if let Some(d) = decks.iter_mut().find(|d| d.id == deck_id) {
+            d.common_json = common_json.to_string();
+            d.mod_ms = now_ms;
+            Ok(())
+        } else {
+            Err(CoreError::NotFound(format!("deck {deck_id}")))
+        }
+    }
+
     fn create_filtered_deck(
         &self,
         _name: &str,
@@ -189,6 +213,7 @@ impl DeckStore for FakeStorage {
             usn: -1,
             collapsed: false,
             is_filtered: true,
+            common_json: "{}".into(),
         })
     }
 
@@ -352,15 +377,27 @@ impl NoteStore for FakeStorage {
 
 impl NotetypeStore for FakeStorage {
     fn list_notetypes(&self) -> CoreResult<Vec<Notetype>> {
-        Ok(vec![])
+        Ok(self.notetypes_list.lock().unwrap().clone())
     }
 
-    fn fields_for_notetype(&self, _notetype_id: i64) -> CoreResult<Vec<Field>> {
-        Ok(vec![])
+    fn fields_for_notetype(&self, notetype_id: i64) -> CoreResult<Vec<Field>> {
+        Ok(self
+            .notetype_fields_map
+            .lock()
+            .unwrap()
+            .get(&notetype_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
-    fn templates_for_notetype(&self, _notetype_id: i64) -> CoreResult<Vec<Template>> {
-        Ok(vec![])
+    fn templates_for_notetype(&self, notetype_id: i64) -> CoreResult<Vec<Template>> {
+        Ok(self
+            .notetype_templates_map
+            .lock()
+            .unwrap()
+            .get(&notetype_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
     fn get_notetype_detail(&self, _notetype_id: i64) -> CoreResult<Option<NotetypeDetail>> {
@@ -383,8 +420,18 @@ impl NotetypeStore for FakeStorage {
         Ok(())
     }
 
-    fn note_count_for_notetype(&self, _notetype_id: i64) -> CoreResult<u32> {
-        Ok(0)
+    fn note_count_for_notetype(&self, notetype_id: i64) -> CoreResult<u32> {
+        Ok(self
+            .notetype_note_counts
+            .lock()
+            .unwrap()
+            .get(&notetype_id)
+            .copied()
+            .unwrap_or(0))
+    }
+
+    fn deck_counts_by_notetype(&self) -> CoreResult<std::collections::HashMap<i64, u32>> {
+        Ok(self.notetype_deck_counts.lock().unwrap().clone())
     }
 
     fn rename_notetype(&self, _notetype_id: i64, _name: &str, _now_ms: i64) -> CoreResult<()> {
@@ -691,6 +738,19 @@ impl StudyStore for FakeStorage {
         Ok(())
     }
 
+    fn get_remote_images_policy(&self) -> CoreResult<crate::ipc::RemoteImagesPolicy> {
+        Ok(*self.remote_images_policy.lock().unwrap())
+    }
+
+    fn set_remote_images_policy(
+        &self,
+        policy: crate::ipc::RemoteImagesPolicy,
+        _now_ms: i64,
+    ) -> CoreResult<()> {
+        *self.remote_images_policy.lock().unwrap() = policy;
+        Ok(())
+    }
+
     fn day_extra_new(&self, deck_id: i64, _day: i32) -> CoreResult<u32> {
         Ok(self
             .extra_new_map
@@ -820,6 +880,50 @@ impl StudyStore for FakeStorage {
         _now_ms: i64,
     ) -> CoreResult<Vec<i64>> {
         Ok(vec![])
+    }
+
+    fn snooze_cards(&self, card_ids: &[i64], until_ms: i64) -> CoreResult<()> {
+        let mut map = self.card_snoozes.lock().unwrap();
+        for &id in card_ids {
+            map.insert(id, until_ms);
+        }
+        Ok(())
+    }
+
+    fn clear_card_snoozes(&self, card_ids: &[i64]) -> CoreResult<()> {
+        let mut map = self.card_snoozes.lock().unwrap();
+        for id in card_ids {
+            map.remove(id);
+        }
+        Ok(())
+    }
+
+    fn card_snoozes(&self, card_ids: &[i64]) -> CoreResult<Vec<(i64, Option<i64>)>> {
+        let map = self.card_snoozes.lock().unwrap();
+        Ok(card_ids
+            .iter()
+            .map(|id| (*id, map.get(id).copied()))
+            .collect())
+    }
+
+    fn restore_card_snoozes(&self, snoozes: &[(i64, Option<i64>)]) -> CoreResult<()> {
+        let mut map = self.card_snoozes.lock().unwrap();
+        for &(id, until) in snoozes {
+            match until {
+                Some(ms) => {
+                    map.insert(id, ms);
+                }
+                None => {
+                    map.remove(&id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn is_card_snoozed(&self, card_id: i64, now_ms: i64) -> CoreResult<bool> {
+        let map = self.card_snoozes.lock().unwrap();
+        Ok(map.get(&card_id).is_some_and(|&until| until > now_ms))
     }
 
     fn undo_answer(
@@ -1624,6 +1728,62 @@ impl ProgressStore for FakeStorage {
             now_ms,
             created_ms,
         ))
+    }
+
+    fn progress_window(
+        &self,
+        _user_id: &str,
+        _deck_ids: Option<&[i64]>,
+        tz_offset_minutes: i32,
+        rollover_hour: u8,
+        now_ms: i64,
+        created_ms: i64,
+    ) -> CoreResult<crate::progress::ProgressWindowDto> {
+        let created_day =
+            crate::progress::created_epoch_day(created_ms, tz_offset_minutes, rollover_hour);
+        let now_day = crate::progress::created_epoch_day(now_ms, tz_offset_minutes, rollover_hour);
+        let today = (now_day - created_day) as i32;
+        let (_week_idx, week_start_day, week_end_day) =
+            crate::motivation::iso_week_bounds(today, created_day);
+        let week_days: Vec<crate::progress::WeekDayPointDto> = (week_start_day..=week_end_day)
+            .map(|d| crate::progress::WeekDayPointDto {
+                day_index: d,
+                date: crate::ipc::epoch_days_to_date_string(created_day + i64::from(d)),
+                reviews: 0,
+                passed_reviews: 0,
+                time_ms: 0,
+                new_cards_learned: 0,
+                tasks_completed: 0,
+                habits_completed: 0,
+                xp: 0,
+            })
+            .collect();
+        let today_date = crate::ipc::epoch_days_to_date_string(created_day + i64::from(today));
+        Ok(crate::progress::ProgressWindowDto {
+            today: crate::progress::TodayBreakdownDto {
+                day_index: today,
+                date: today_date,
+                reviews: 0,
+                passed_reviews: 0,
+                accuracy_pct: None,
+                time_ms: 0,
+                new_cards_learned: 0,
+                tasks_completed: 0,
+                habits_completed: 0,
+                xp_reviews: 0,
+                xp_tasks: 0,
+                xp_habits: 0,
+                answer_buttons: [0; 4],
+            },
+            week_start_day,
+            week_end_day,
+            week_days,
+            week_reviews: 0,
+            week_accuracy_pct: None,
+            week_time_ms: 0,
+            week_new_cards: 0,
+            week_active_days: 0,
+        })
     }
 }
 
@@ -4854,6 +5014,303 @@ fn fake_apply_ledger_hook(
     };
 
     (granted, revoked)
+}
+
+impl FakeStorage {
+    fn prune_undo_journal_locked(rows: &mut Vec<PersistedUndoRow>, now_ms: i64) {
+        rows.retain(|r| now_ms.saturating_sub(r.created_ms) <= MAX_UNDO_AGE_MS);
+        while rows.len() > MAX_UNDO_STEPS {
+            rows.remove(0);
+        }
+        let mut total_bytes: i64 = rows.iter().map(|r| r.size_bytes).sum();
+        while total_bytes > MAX_UNDO_TOTAL_BYTES && !rows.is_empty() {
+            let removed = rows.remove(0);
+            total_bytes -= removed.size_bytes;
+        }
+    }
+}
+
+impl UndoStore for FakeStorage {
+    fn with_undo_tx(&self, f: &mut dyn FnMut() -> CoreResult<()>) -> CoreResult<()> {
+        f()
+    }
+
+    fn load_undo_journal(&self, now_ms: i64) -> CoreResult<Vec<PersistedUndoRow>> {
+        let mut rows = self.undo_journal.lock().unwrap();
+        Self::prune_undo_journal_locked(&mut rows, now_ms);
+        Ok(rows.clone())
+    }
+
+    fn insert_undo_entry(
+        &self,
+        created_ms: i64,
+        card_id: Option<i64>,
+        label_json: &str,
+        payload_json: &str,
+        size_bytes: i64,
+        now_ms: i64,
+    ) -> CoreResult<i64> {
+        let id = self.next_undo_id.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+        let mut rows = self.undo_journal.lock().unwrap();
+        rows.push(PersistedUndoRow {
+            id,
+            created_ms,
+            card_id,
+            label_json: label_json.to_string(),
+            payload_json: payload_json.to_string(),
+            size_bytes,
+        });
+        Self::prune_undo_journal_locked(&mut rows, now_ms);
+        Ok(id)
+    }
+
+    fn delete_undo_entry(&self, id: i64) -> CoreResult<()> {
+        self.undo_journal.lock().unwrap().retain(|r| r.id != id);
+        Ok(())
+    }
+
+    fn clear_undo_journal(&self) -> CoreResult<()> {
+        self.undo_journal.lock().unwrap().clear();
+        Ok(())
+    }
+
+    fn card_versions(&self, card_ids: &[i64]) -> CoreResult<Vec<RowVersion>> {
+        let cards = self.cards.lock().unwrap();
+        Ok(cards
+            .iter()
+            .filter(|c| card_ids.contains(&c.id))
+            .map(|c| RowVersion {
+                id: c.id,
+                mod_ms: c.mod_ms,
+            })
+            .collect())
+    }
+
+    fn deck_versions(&self, deck_ids: &[i64]) -> CoreResult<Vec<RowVersion>> {
+        let decks = self.decks.lock().unwrap();
+        Ok(decks
+            .iter()
+            .filter(|d| deck_ids.contains(&d.id))
+            .map(|d| RowVersion {
+                id: d.id,
+                mod_ms: d.mod_ms,
+            })
+            .collect())
+    }
+
+    fn is_undo_payload_stale(&self, payload: &UndoPayload) -> CoreResult<bool> {
+        match payload {
+            UndoPayload::RestoreCards { expected_mods, .. }
+            | UndoPayload::ForgetCards { expected_mods, .. }
+            | UndoPayload::ResetDeckProgress { expected_mods, .. } => {
+                if expected_mods.is_empty() {
+                    return Ok(false);
+                }
+                let cards = self.cards.lock().unwrap();
+                if cards.is_empty() {
+                    return Ok(false);
+                }
+                Ok(expected_mods.iter().any(|rv| {
+                    cards
+                        .iter()
+                        .find(|c| c.id == rv.id)
+                        .is_none_or(|c| c.mod_ms != rv.mod_ms)
+                }))
+            }
+            UndoPayload::PostponeCards {
+                expected_mods,
+                expected_snoozes,
+                ..
+            } => {
+                let cards = self.cards.lock().unwrap();
+                if !cards.is_empty()
+                    && expected_mods.iter().any(|rv| {
+                        cards
+                            .iter()
+                            .find(|c| c.id == rv.id)
+                            .is_none_or(|c| c.mod_ms != rv.mod_ms)
+                    })
+                {
+                    return Ok(true);
+                }
+                let map = self.card_snoozes.lock().unwrap();
+                Ok(expected_snoozes
+                    .iter()
+                    .any(|(id, exp)| map.get(id).copied() != *exp))
+            }
+            UndoPayload::CreateDeck {
+                deck_id,
+                expected_mods,
+                ..
+            } => {
+                let decks = self.decks.lock().unwrap();
+                let stale_mod = expected_mods.iter().any(|rv| {
+                    decks
+                        .iter()
+                        .find(|d| d.id == rv.id)
+                        .is_none_or(|d| d.mod_ms != rv.mod_ms)
+                });
+                let has_child = decks.iter().any(|d| d.parent_id == Some(*deck_id));
+                let has_card = self
+                    .cards
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.deck_id == *deck_id);
+                Ok(stale_mod || has_child || has_card)
+            }
+            UndoPayload::RenameDeck { expected_mods, .. } => {
+                let decks = self.decks.lock().unwrap();
+                Ok(expected_mods.iter().any(|rv| {
+                    decks
+                        .iter()
+                        .find(|d| d.id == rv.id)
+                        .is_none_or(|d| d.mod_ms != rv.mod_ms)
+                }))
+            }
+            UndoPayload::DeleteDeck { removed, .. } => {
+                let decks = self.decks.lock().unwrap();
+                Ok(removed
+                    .decks
+                    .iter()
+                    .any(|rd| decks.iter().any(|d| d.name == rd.name)))
+            }
+            UndoPayload::IncreaseTodayLimit {
+                expected_overrides, ..
+            } => {
+                let map = self.extra_new_map.lock().unwrap();
+                Ok(expected_overrides
+                    .iter()
+                    .any(|(did, exp)| map.get(did).copied().unwrap_or(0) != *exp))
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn apply_undo_payload(&self, payload: &UndoPayload, now_ms: i64) -> CoreResult<()> {
+        if self.is_undo_payload_stale(payload)? {
+            return Err(CoreError::UndoConflict("changed since".into()));
+        }
+        match payload {
+            UndoPayload::AnswerCard {
+                card_id,
+                prev_state,
+                prev_due,
+                revlog_id,
+                buried_siblings,
+                leech_note,
+                reward_source_key,
+                answer_day,
+                tz_offset,
+                rollover,
+                created_ms,
+                ..
+            } => {
+                self.undo_answer(
+                    *card_id,
+                    prev_state,
+                    *prev_due,
+                    *revlog_id,
+                    buried_siblings,
+                    *leech_note,
+                    reward_source_key.as_deref(),
+                    now_ms,
+                )?;
+                self.revoke_streak_freeze_if_inactive(
+                    *answer_day,
+                    *tz_offset,
+                    *rollover,
+                    *created_ms,
+                    now_ms,
+                )?;
+                Ok(())
+            }
+            UndoPayload::RestoreCards { cards, .. } => self.restore_cards(cards, now_ms),
+            UndoPayload::PostponeCards {
+                prev_cards,
+                prev_snoozes,
+                ..
+            } => {
+                self.restore_cards(prev_cards, now_ms)?;
+                self.restore_card_snoozes(prev_snoozes)
+            }
+            UndoPayload::ForgetCards {
+                cards, revlog_ids, ..
+            } => {
+                self.restore_cards(cards, now_ms)?;
+                self.delete_revlogs(revlog_ids)
+            }
+            UndoPayload::ResetDeckProgress { snapshot, .. } => {
+                self.restore_deck_reset(snapshot, now_ms)
+            }
+            UndoPayload::CreateDeck {
+                deck_id,
+                created_ancestor_ids,
+                ..
+            } => {
+                if self.deck_by_id(*deck_id)?.is_some() {
+                    let _ = self.remove_deck(*deck_id, now_ms)?;
+                }
+                super::decks::remove_empty_decks(self, created_ancestor_ids, now_ms)
+            }
+            UndoPayload::RenameDeck {
+                deck_id,
+                old_name,
+                created_ancestor_ids,
+                ..
+            } => {
+                self.rename_deck(*deck_id, old_name, now_ms)?;
+                super::decks::remove_empty_decks(self, created_ancestor_ids, now_ms)
+            }
+            UndoPayload::DeleteDeck {
+                removed,
+                is_filtered,
+                today,
+            } => {
+                self.restore_deck(removed, now_ms)?;
+                if *is_filtered {
+                    if let Some(root) = removed.decks.first() {
+                        let _ = self.rebuild_filtered(root.id, *today, now_ms)?;
+                    }
+                }
+                Ok(())
+            }
+            UndoPayload::ChangeDeckLimits {
+                config_id,
+                prev_new,
+                prev_rev,
+                ..
+            } => self.set_deck_limits(*config_id, *prev_new, *prev_rev, now_ms),
+            UndoPayload::ChangeDeckConfig {
+                config_id,
+                prev_sched,
+                ..
+            } => self.set_deck_config(*config_id, prev_sched, now_ms),
+            UndoPayload::IncreaseTodayLimit {
+                today,
+                prev_overrides,
+                ..
+            } => {
+                for (sub_id, prev_extra) in prev_overrides {
+                    self.set_day_extra_new(*sub_id, *today, *prev_extra)?;
+                }
+                Ok(())
+            }
+            UndoPayload::AddNote { note_ids, .. } => self.delete_notes(note_ids, now_ms),
+            UndoPayload::EditNote {
+                note_id,
+                prev_fields,
+                prev_tags,
+                ..
+            } => self.update_note(*note_id, prev_fields, prev_tags, now_ms),
+            UndoPayload::DeleteNotes { .. } => Ok(()),
+            UndoPayload::TagNotes { .. } => Ok(()),
+            UndoPayload::RestoreNotes { notes, .. } => self.restore_notes(notes, now_ms),
+            UndoPayload::ChangeNoteType { changes, .. } => {
+                self.restore_note_type_changes(changes, now_ms)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

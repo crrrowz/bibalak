@@ -16,7 +16,7 @@ use bibalak_core::progress::{
     created_epoch_day, day_index_for_ms, habit_source_key, parse_ledger_source_key,
     ParsedSourceKey, MS_PER_DAY,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 fn err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Storage(e.to_string())
@@ -374,7 +374,7 @@ pub fn freeze_tokens_held(conn: &Connection, user_id: &str) -> CoreResult<u32> {
 
 /// R2a helper for R4-1: grant a cosmetic unlocked via milestone/path inside the caller's transaction.
 pub(crate) fn grant_unlocked_cosmetic_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     item_key: &str,
     now_ms: i64,
@@ -420,7 +420,7 @@ pub(crate) fn grant_unlocked_cosmetic_tx(
 
 /// R2a helper for R4-1: spend gold atomically inside the caller's transaction.
 pub(crate) fn spend_gold_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     kind: SpendKind,
     ref_key: &str,
@@ -479,7 +479,7 @@ pub(crate) fn spend_gold_tx(
 }
 
 pub(crate) fn upsert_freeze_entry_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     source_key: &str,
     delta: i32,
@@ -515,7 +515,7 @@ pub(crate) fn upsert_freeze_entry_tx(
 }
 
 pub(crate) fn soft_delete_freeze_entry_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     source_key: &str,
     now_ms: i64,
@@ -870,7 +870,7 @@ pub fn buy_shop_item(
 ) -> CoreResult<String> {
     let item = catalog_item(item_key)
         .ok_or_else(|| CoreError::Invalid(format!("unknown shop item '{item_key}'")))?;
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let spend_id = match item.kind {
         SpendKind::Cosmetic => {
             let idemp = format!("shop_buy:{item_key}");
@@ -967,7 +967,7 @@ pub fn refund_shop_purchase(
     spend_id: &str,
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let row: Option<(String, String, String, i64)> = tx
         .query_row(
             "SELECT idempotency_key, kind, ref_key, created_at
@@ -1080,7 +1080,7 @@ pub fn create_custom_reward(
     input: &CustomRewardInput,
     now_ms: i64,
 ) -> CoreResult<CustomRewardDto> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let active_count: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM custom_rewards WHERE user_id = ?1 AND deleted_at IS NULL",
@@ -1210,7 +1210,7 @@ pub fn claim_custom_reward(
     client_tx_id: &str,
     now_ms: i64,
 ) -> CoreResult<String> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let idemp = format!("reward_claim:{reward_id}:{client_tx_id}");
     let existing: Option<String> = tx
         .query_row(

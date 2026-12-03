@@ -190,7 +190,7 @@ export function CelebrationHost() {
             body: t(s.celebration.levelUpBodyKey, {
               level: formatNumber(currentLevel),
             }),
-            link: "/character",
+            link: s.id === "scholar" ? "/progress?tab=transcript" : "/progress?tab=wardrobe",
             dedupeKey: `level_up:${s.id}:${currentLevel}`,
             soundCue: null,
           });
@@ -208,7 +208,7 @@ export function CelebrationHost() {
             kind: "title_up",
             title: t(s.celebration.tierUpTitleKey),
             body: rankLabel,
-            link: s.id === "scholar" ? "/transcript" : "/character",
+            link: s.id === "scholar" ? "/progress?tab=transcript" : "/progress?tab=wardrobe",
             dedupeKey: `title_up:${s.id}:${currentTier}`,
             showPopup: false,
             soundCue: null,

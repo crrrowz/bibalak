@@ -110,7 +110,7 @@ describe("StyleHud (14d)", () => {
 
     expect(screen.getByRole("link", { name: /Novice · Level 4/i })).toHaveAttribute(
       "href",
-      "/character",
+      "/progress?tab=wardrobe",
     );
     expect(screen.getByRole("link", { name: /47\.5 gold/i })).toHaveAttribute("href", "/shop");
     expect(screen.getByRole("link", { name: /2 \/ 3 freezes/i })).toHaveAttribute(
@@ -119,7 +119,7 @@ describe("StyleHud (14d)", () => {
     );
   });
 
-  it("renders Scholar HUD with academic title, 32px avatar, knowledge points, /character link, and no freezes", async () => {
+  it("renders Scholar HUD with academic title, 32px avatar, linked knowledge points, Transcript link, and no freezes", async () => {
     useStyle.getState().setStyle("scholar");
     vi.spyOn(ipcModule.ipc, "progressSummary").mockResolvedValue(SAMPLE_PROGRESS);
     vi.spyOn(ipcModule.ipc, "getGameState").mockResolvedValue({
@@ -135,11 +135,15 @@ describe("StyleHud (14d)", () => {
     const stage = screen.getByTestId("avatar-stage");
     expect(stage.style.width).toBe("32px");
     expect(screen.getByText("47.5 knowledge points")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /47\.5 knowledge points/i })).toHaveAttribute(
+      "href",
+      "/progress?tab=transcript",
+    );
     expect(screen.getByText("6d study streak")).toBeInTheDocument();
     expect(screen.queryByText(/freeze/i)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Researcher · Level 5/i })).toHaveAttribute(
       "href",
-      "/character",
+      "/progress?tab=transcript",
     );
   });
 

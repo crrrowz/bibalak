@@ -10,14 +10,14 @@ export type PresentationStyleOrGame = Style | "game";
  */
 export function styleKey(baseKey: string, style: PresentationStyleOrGame): LocaleKey {
   const variant = `${baseKey}.${style}`;
-  if (hasTranslationKey(variant)) {
+  if (hasTranslationKey(variant) || hasTranslationKey(`${variant}_other`)) {
     return variant as LocaleKey;
   }
-  if (hasTranslationKey(baseKey)) {
+  if (hasTranslationKey(baseKey) || hasTranslationKey(`${baseKey}_other`)) {
     return baseKey as LocaleKey;
   }
   const fallbackDefault = `${baseKey}.default`;
-  if (hasTranslationKey(fallbackDefault)) {
+  if (hasTranslationKey(fallbackDefault) || hasTranslationKey(`${fallbackDefault}_other`)) {
     return fallbackDefault as LocaleKey;
   }
   return baseKey as LocaleKey;

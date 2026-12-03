@@ -294,6 +294,7 @@ mod tests {
                 usn: -1,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             }],
             notes: vec![crate::model::Note {
                 id: 1700000000000,

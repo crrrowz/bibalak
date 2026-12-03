@@ -215,6 +215,7 @@ mod tests {
                 usn: -1,
                 collapsed: false,
                 is_filtered: false,
+                common_json: String::new(),
             });
             model.deck_configs.push(CoreDeckConfig {
                 id: 99,

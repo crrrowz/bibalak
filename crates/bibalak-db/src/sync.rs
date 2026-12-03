@@ -115,7 +115,7 @@ pub fn export_delta(conn: &Connection) -> CoreResult<SyncDelta> {
     // 2. Decks
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, parent_id, config_id, \"mod\", usn, collapsed, is_filtered FROM decks WHERE usn = -1",
+            "SELECT id, name, parent_id, config_id, \"mod\", usn, collapsed, is_filtered, common FROM decks WHERE usn = -1",
         )
         .map_err(err)?;
     let decks = stmt
@@ -129,6 +129,9 @@ pub fn export_delta(conn: &Connection) -> CoreResult<SyncDelta> {
                 usn: r.get(5)?,
                 collapsed: r.get::<_, i64>(6)? != 0,
                 is_filtered: r.get::<_, i64>(7)? != 0,
+                common_json: r
+                    .get::<_, Option<String>>(8)?
+                    .unwrap_or_else(|| "{}".into()),
             })
         })
         .map_err(err)?
@@ -549,30 +552,44 @@ pub fn apply_sync_delta(
             }
         }
 
-        let existing: Option<(i64, String)> = tx
+        let existing: Option<(i64, String, String)> = tx
             .query_row(
-                "SELECT \"mod\", name FROM decks WHERE id = ?1",
+                "SELECT \"mod\", name, common FROM decks WHERE id = ?1",
                 [d.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(err)?;
 
         match existing {
             None => {
+                let common = if d.common_json.is_empty() {
+                    "{}"
+                } else {
+                    d.common_json.as_str()
+                };
                 tx.execute(
-                    "INSERT INTO decks (id, name, parent_id, config_id, \"mod\", usn, collapsed, is_filtered)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    rusqlite::params![d.id, d.name, d.parent_id, d.config_id, d.mod_ms, new_usn, d.collapsed as i64, d.is_filtered as i64],
+                    "INSERT INTO decks (id, name, parent_id, config_id, \"mod\", usn, collapsed, is_filtered, common)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![d.id, d.name, d.parent_id, d.config_id, d.mod_ms, new_usn, d.collapsed as i64, d.is_filtered as i64, common],
                 )
                 .map_err(err)?;
                 summary.decks_updated += 1;
             }
-            Some((local_mod, local_name)) => {
+            Some((local_mod, local_name, local_common)) => {
                 if should_remote_win_lww(d.mod_ms, local_mod, &d.name, &local_name) {
+                    let common = if d.common_json.is_empty() {
+                        if local_common.is_empty() {
+                            "{}"
+                        } else {
+                            local_common.as_str()
+                        }
+                    } else {
+                        d.common_json.as_str()
+                    };
                     tx.execute(
-                        "UPDATE decks SET name = ?1, parent_id = ?2, config_id = ?3, \"mod\" = ?4, usn = ?5, collapsed = ?6, is_filtered = ?7 WHERE id = ?8",
-                        rusqlite::params![d.name, d.parent_id, d.config_id, d.mod_ms, new_usn, d.collapsed as i64, d.is_filtered as i64, d.id],
+                        "UPDATE decks SET name = ?1, parent_id = ?2, config_id = ?3, \"mod\" = ?4, usn = ?5, collapsed = ?6, is_filtered = ?7, common = ?8 WHERE id = ?9",
+                        rusqlite::params![d.name, d.parent_id, d.config_id, d.mod_ms, new_usn, d.collapsed as i64, d.is_filtered as i64, common, d.id],
                     )
                     .map_err(err)?;
                     summary.decks_updated += 1;
@@ -1879,6 +1896,8 @@ pub fn apply_sync_delta(
     if !delta.revlog.is_empty() || !delta.cards.is_empty() || !delta.decks.is_empty() {
         crate::game_depth::invalidate_studied_top_decks_tx(&tx)?;
     }
+
+    tx.execute("DELETE FROM undo_journal", []).map_err(err)?;
 
     tx.commit().map_err(err)?;
 

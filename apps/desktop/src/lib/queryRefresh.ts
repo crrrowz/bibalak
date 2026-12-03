@@ -13,6 +13,7 @@ export function invalidateTodayCounts(queryClient: QueryClient): Promise<void[]>
     queryClient.invalidateQueries({ queryKey: queryKeys.cardsAll }),
     queryClient.invalidateQueries({ queryKey: queryKeys.motivationState }),
     queryClient.invalidateQueries({ queryKey: queryKeys.progressSummary }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.progressWindowAll }),
     queryClient.invalidateQueries({ queryKey: queryKeys.statsAll }),
     queryClient.invalidateQueries({ queryKey: queryKeys.undoStatus }),
     queryClient.invalidateQueries({ queryKey: queryKeys.undoHistoryAll }),

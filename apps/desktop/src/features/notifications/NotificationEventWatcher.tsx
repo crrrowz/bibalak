@@ -106,12 +106,14 @@ export function NotificationEventWatcher() {
           const dayKey =
             prevMotivationRef.current?.today_day_index ?? new Date().toISOString().slice(0, 10);
           const onStreakPage =
-            typeof window !== "undefined" && window.location.pathname.startsWith("/streak");
+            typeof window !== "undefined" &&
+            (window.location.pathname.startsWith("/progress") ||
+              window.location.pathname.startsWith("/streak"));
           pushNotification({
             kind: "freeze",
             title: t("notifications.kind.freeze"),
             body: t("notifications.kind.freezeBody"),
-            link: onStreakPage ? "/streak" : "/plan/habits",
+            link: onStreakPage ? "/progress?tab=month" : "/plan/habits",
             dedupeKey: `freeze:${dayKey}:${gs.freeze_tokens_held}`,
           });
         }

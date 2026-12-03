@@ -7,8 +7,9 @@ pub mod entities;
 pub mod study;
 pub use canonical::{CanonicalModel, ImportSummary};
 pub use entities::{
-    Card, Deck, DeckConfig, Field, Note, NoteIndexRow, NoteSnapshot, NoteTypeChangeSnapshot,
-    Notetype, Revlog, Template,
+    apply_remote_images_flag, parse_remote_images_flag, Card, Deck, DeckConfig, Field, Note,
+    NoteIndexRow, NoteSnapshot, NoteTypeChangeSnapshot, Notetype, Revlog, Template,
+    KEEPSAKE_REMOTE_IMAGES_KEY,
 };
 pub use study::{CardRender, StudyCard};
 

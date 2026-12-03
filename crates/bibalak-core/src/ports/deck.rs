@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::error::CoreResult;
 use crate::ipc::FilteredDeckConfig;
 use crate::model::{Card, Deck, Note};
@@ -5,7 +7,7 @@ use crate::model::{Card, Deck, Note};
 /// A deck subtree captured at deletion time, so the operation can be undone.
 /// `decks` are ordered parent-first; `cards` are every card those decks held;
 /// `notes` are the notes those cards left orphaned (no cards anywhere else).
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct RemovedDeck {
     pub decks: Vec<Deck>,
     pub cards: Vec<Card>,
@@ -44,6 +46,9 @@ pub trait DeckStore: Send + Sync {
 
     /// Persist the collapsed state of a deck (for expanding/collapsing subdecks).
     fn set_deck_collapsed(&self, deck_id: i64, collapsed: bool) -> CoreResult<()>;
+
+    /// Persist updated `decks.common` JSON for a deck.
+    fn set_deck_common(&self, deck_id: i64, common_json: &str, now_ms: i64) -> CoreResult<()>;
 
     /// Create a new filtered deck with `search` query; gather cards immediately.
     /// `order` (0=random, 1=due-date, 2=added, 3=ivl-asc, 4=lapses).

@@ -96,6 +96,7 @@ pub fn create_filtered_deck(
         usn: -1,
         collapsed: false,
         is_filtered: true,
+        common_json: "{}".into(),
     })
 }
 

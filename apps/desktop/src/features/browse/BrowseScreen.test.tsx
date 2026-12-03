@@ -134,8 +134,24 @@ describe("BrowseScreen", () => {
     useToastStore.getState().clear();
     vi.mocked(ipc.listTags).mockResolvedValue(["tag1", "tag2"]);
     vi.mocked(ipc.listNotetypes).mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 4 },
-      { id: 11, name: "Cloze", kind: 1n, field_names: ["Text", "Extra"], note_count: 1 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 4,
+        deck_count: 1,
+        origin: "builtin",
+      },
+      {
+        id: 11,
+        name: "Cloze",
+        kind: 1n,
+        field_names: ["Text", "Extra"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     vi.mocked(ipc.listDecks).mockResolvedValue([
       {

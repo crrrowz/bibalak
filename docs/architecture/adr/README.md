@@ -31,6 +31,10 @@ only after the owner approves.
 | [025](025-game-inventory-and-spending.md)   | Game inventory, equipment, shop, custom rewards, gold spending ledger, freeze tokens (schema v12)                                          |
 | [026](026-game-unlocks-and-achievements.md) | Game unlocks, pets and mounts (growth credits), cosmetic Paths, solo achievements (schema v13)                                             |
 | [027](027-daily-motivation.md)              | Daily motivation: synced daily goal and onboarding, deterministic quests, comeback bonus, monthly badges, study-streak freeze (schema v15) |
+| [041](041-persisted-undo-journal.md)        | Persisted undo journal (`undo_journal`, caps, persistence matrix, stale-step guards, schema v17)                                           |
+| [042](042-timed-postpone.md)                | Timed postpone (`card_snooze`, Anki `UserBuried = -3` / `SchedBuried = -2` alignment, `set_due_date` for review N-days, schema v18)        |
+| [043](043-interactive-cards.md)             | Interactive cards: opt-in note-type flag, sandboxed bundled libraries, frame CSP, CPU/GPU limits                                           |
+| [044](044-remote-images.md)                 | Remote images in cards and editor: blocked by default, per-deck prompt in `decks.common`, frame `<meta>` CSP, editor placeholder           |
 
 ## Proposed
 
@@ -49,6 +53,7 @@ only after the owner approves.
 | [038](038-raw-binary-save-media.md)       | Raw binary IPC body for `save_media` (`Uint8Array` + `x-media-filename` header)                       |
 | [039](039-opaque-plugin-host.md)          | Opaque-origin sandboxed plugin host (`iframe sandbox="allow-scripts"`) and `ui:toast` / `ui:navigate` |
 | [040](040-empty-cards-check.md)           | Empty Cards check and confirmed removal (`find_empty_cards` / `delete_empty_cards`, `A2-12`)          |
+| [045](045-code-editor-codemirror.md)      | CodeMirror 6 for Card Studio code editing (lazy-loaded chunks, Mustache highlight/autocomplete, MIT)  |
 
 ## Reserved numbers (not written yet)
 

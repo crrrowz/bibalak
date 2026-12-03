@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import type { EarnedMonthlyBadgeDto, MonthlyBadgeStatusDto } from "@bibalak/ipc-types";
 import { Check } from "lucide-react";
 import { GoldIcon, KnowledgePointsIcon } from "@/components/icons/progress";
 import { formatDate, formatNumber, t, tn } from "@/lib/i18n";
+import { styleKey } from "@/lib/styles/styleKey";
 import { cn } from "@/lib/utils";
 import type { Style } from "@/stores/style";
 import { formatMonthKey, formatQuestGold } from "./questFormatting";
@@ -12,6 +14,7 @@ export interface MonthlyBadgeCardProps {
   earnedBadges: EarnedMonthlyBadgeDto[];
   style: Style;
   reducedMotion: boolean;
+  behindSummary?: ReactNode;
 }
 
 /**
@@ -23,6 +26,7 @@ export function MonthlyBadgeCard({
   earnedBadges,
   style,
   reducedMotion,
+  behindSummary,
 }: MonthlyBadgeCardProps) {
   const clamped = Math.min(badge.completed_daily_quests, badge.target_daily_quests);
   const pct =
@@ -30,6 +34,7 @@ export function MonthlyBadgeCard({
       ? Math.min(100, Math.max(0, (clamped / badge.target_daily_quests) * 100))
       : 0;
   const CurrencyIcon = style === "scholar" ? KnowledgePointsIcon : GoldIcon;
+  const showReward = style !== "default";
 
   const rewardChipClass =
     style === "game"
@@ -74,38 +79,48 @@ export function MonthlyBadgeCard({
                 {formatMonthKey(badge.month_key)}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground tnum">
-                {tn("motivation.quests.monthlyCount", clamped, {
-                  target: formatNumber(badge.target_daily_quests),
-                })}
+                {tn(
+                  style === "scholar"
+                    ? "motivation.quests.monthlyCount.scholar"
+                    : "motivation.quests.monthlyCount",
+                  clamped,
+                  {
+                    target: formatNumber(badge.target_daily_quests),
+                  },
+                )}
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <span
-              data-testid="monthly-reward-chip"
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium tnum",
-                rewardChipClass,
+          {(showReward || badge.earned) && (
+            <div className="flex shrink-0 items-center gap-2">
+              {showReward && (
+                <span
+                  data-testid="monthly-reward-chip"
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium tnum",
+                    rewardChipClass,
+                  )}
+                >
+                  <CurrencyIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{formatQuestGold(badge.reward_gold_cents, style)}</span>
+                </span>
               )}
-            >
-              <CurrencyIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{formatQuestGold(badge.reward_gold_cents, style)}</span>
-            </span>
-            {badge.earned && (
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium",
-                  style === "game"
-                    ? "border-[hsl(var(--game-xp)/0.4)] bg-[hsl(var(--game-xp)/0.16)] text-[hsl(var(--game-xp))]"
-                    : "border-primary/35 bg-primary/12 text-primary",
-                )}
-              >
-                <Check className="size-3 shrink-0" aria-hidden="true" />
-                <span>{t("motivation.quests.completed")}</span>
-              </span>
-            )}
-          </div>
+              {badge.earned && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                    style === "game"
+                      ? "border-[hsl(var(--game-xp)/0.4)] bg-[hsl(var(--game-xp)/0.16)] text-[hsl(var(--game-xp))]"
+                      : "border-primary/35 bg-primary/12 text-primary",
+                  )}
+                >
+                  <Check className="size-3 shrink-0" aria-hidden="true" />
+                  <span>{t("motivation.quests.completed")}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="mt-3.5 flex items-center gap-2.5">
@@ -133,15 +148,19 @@ export function MonthlyBadgeCard({
             })}
           </span>
         </div>
+
+        {behindSummary && (
+          <div className="mt-3 border-t border-border/70 pt-3">{behindSummary}</div>
+        )}
       </div>
 
       <div className="space-y-2.5">
         <h3 className="text-sm font-medium text-foreground">
-          {t("motivation.quests.earnedGallery")}
+          {t(styleKey("motivation.quests.earnedGallery", style))}
         </h3>
         {sortedEarned.length === 0 ? (
           <p className="rounded-[14px] border border-dashed border-border bg-card/50 p-4 text-xs text-muted-foreground">
-            {t("motivation.quests.emptyGallery")}
+            {t(styleKey("motivation.quests.emptyGallery", style))}
           </p>
         ) : (
           <ul

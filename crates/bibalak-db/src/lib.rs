@@ -26,6 +26,7 @@ pub mod storage;
 pub mod study;
 pub mod sync;
 pub mod tags;
+pub mod undo_journal;
 
 #[cfg(test)]
 mod game_tests;

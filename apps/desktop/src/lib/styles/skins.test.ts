@@ -20,7 +20,7 @@ describe("style skin registry (14d)", () => {
     expect(skin!.hud.currencyUnit).toBe("gold");
     expect(skin!.hud.currencyLinkTo).toBe("/shop");
     expect(skin!.hud.freezeLinkTo).toBe("/plan/habits");
-    expect(skin!.hud.avatarLinkTo).toBe("/character");
+    expect(skin!.hud.avatarLinkTo).toBe("/progress?tab=wardrobe");
     expect(skin!.hud.levelFontClass).toBe("game-hud-level");
     expect(skin!.celebration.tierUpMode).toBe("game_rank");
   });
@@ -36,7 +36,8 @@ describe("style skin registry (14d)", () => {
 
     expect(skin!.hud.showFreezes).toBe(false);
     expect(skin!.hud.currencyUnit).toBe("knowledgePoints");
-    expect(skin!.hud.avatarLinkTo).toBe("/character");
+    expect(skin!.hud.avatarLinkTo).toBe("/progress?tab=transcript");
+    expect(skin!.hud.currencyLinkTo).toBe("/progress?tab=transcript");
     expect(skin!.celebration.tierUpMode).toBe("scholar_certificate");
   });
 });

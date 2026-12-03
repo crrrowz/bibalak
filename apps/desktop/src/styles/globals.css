@@ -5,7 +5,8 @@
 /* Semantic theme tokens. Light is the default; `.dark` on <html> flips them.
    Values are HSL triplets so Tailwind can wrap them with hsl(var(--token)). */
 @layer base {
-  :root {
+  :root,
+  .light {
     /* Bibalak "Study Lamp" palette: warm paper neutrals, one terracotta signal. */
     --background: 36 33% 97%;
     --foreground: 24 16% 13%;
@@ -57,6 +58,11 @@
     --seq-3: 19 64% 60%;
     --seq-4: 17 62% 47%;
     --seq-5: 16 64% 33%;
+
+    --code-tag: 208 74% 32%;
+    --code-attr: 272 52% 39%;
+    --code-string: 152 62% 26%;
+    --code-mustache: 17 68% 40%;
   }
 
   .dark {
@@ -99,9 +105,15 @@
     --seq-3: 19 58% 45%;
     --seq-4: 19 70% 58%;
     --seq-5: 22 85% 74%;
+
+    --code-tag: 204 82% 68%;
+    --code-attr: 276 72% 76%;
+    --code-string: 152 56% 58%;
+    --code-mustache: 19 84% 66%;
   }
 
-  [data-style="scholar"] {
+  [data-style="scholar"],
+  [data-style="scholar"] .light {
     /* Scholar "Classic Library" palette: paper, ink navy, burgundy accent, rule lines. */
     --background: 41 47% 93%;
     --foreground: 216 30% 18%;
@@ -140,7 +152,8 @@
     --font-heading: "Literata Variable", "Amiri", Georgia, ui-serif, serif;
   }
 
-  [data-style="scholar"].dark {
+  [data-style="scholar"].dark,
+  [data-style="scholar"] .dark {
     --background: 220 23% 10%;
     --foreground: 40 28% 88%;
     --card: 222 26% 15%;
@@ -175,7 +188,8 @@
     --seq-5: 215 58% 74%;
   }
 
-  [data-style="game"] {
+  [data-style="game"],
+  [data-style="game"] .light {
     /* Game "Guild Hall" palette: indigo-slate surfaces, royal violet primary, semantic gold/xp/freeze. */
     --background: 245 30% 96%;
     --foreground: 240 28% 15%;
@@ -219,7 +233,8 @@
       "Handjet Variable", "Figtree Variable", "IBM Plex Sans Arabic", ui-sans-serif, sans-serif;
   }
 
-  [data-style="game"].dark {
+  [data-style="game"].dark,
+  [data-style="game"] .dark {
     --background: 244 26% 10%;
     --foreground: 240 20% 92%;
     --card: 244 24% 14%;
@@ -290,7 +305,8 @@
     user-select: none;
   }
 
-  :root {
+  :root,
+  .light {
     color-scheme: light;
   }
 
@@ -480,4 +496,14 @@
 .recharts-surface:focus,
 .recharts-surface :focus {
   outline: none;
+}
+
+select[data-styled-select="true"] {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+}
+select[data-styled-select="true"]::picker-icon {
+  display: none;
 }

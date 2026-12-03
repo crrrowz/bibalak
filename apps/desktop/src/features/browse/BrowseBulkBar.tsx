@@ -2,6 +2,7 @@ import { useState, type RefObject } from "react";
 import {
   ArrowUpDown,
   Calendar,
+  Clock,
   Eye,
   Flag,
   Layers,
@@ -15,16 +16,17 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
-import type { DeckSummary } from "@bibalak/ipc-types";
+import type { DeckSummary, PostponeTarget } from "@bibalak/ipc-types";
+import { PostponeChoices } from "@/components/study/PostponeMenu";
 import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { FLAG_COLORS } from "@/features/browse/browseHelpers";
 import type { BrowseDialogKind } from "@/lib/browseColumns";
 import { errorMessage } from "@/lib/ipc";
-import { formatNumber, t } from "@/lib/i18n";
+import { formatDate, formatNumber, t } from "@/lib/i18n";
 
-export type BulkActionKind = null | "addTag" | "removeTag" | "moveDeck" | "flag";
+export type BulkActionKind = null | "addTag" | "removeTag" | "moveDeck" | "flag" | "postpone";
 
 interface BrowseBulkBarProps {
   bulkRef: RefObject<HTMLDivElement | null>;
@@ -38,6 +40,7 @@ interface BrowseBulkBarProps {
   isUnsuspendPending: boolean;
   isBuryPending: boolean;
   isUnburyPending: boolean;
+  isPostponePending?: boolean;
   isDeletePending: boolean;
   isMoveDeckPending: boolean;
   moveDeckError: unknown;
@@ -56,6 +59,7 @@ interface BrowseBulkBarProps {
   onUnsuspend: () => void;
   onBury: () => void;
   onUnbury: () => void;
+  onPostpone?: (target: PostponeTarget) => void;
   onSetFlag: (flag: number) => void;
   onSubmitTags: (tags: string[], action: "addTag" | "removeTag") => void;
   onMoveDeck: (deckId: number) => void;
@@ -78,6 +82,7 @@ export function BrowseBulkBar({
   isUnsuspendPending,
   isBuryPending,
   isUnburyPending,
+  isPostponePending = false,
   isDeletePending,
   isMoveDeckPending,
   moveDeckError,
@@ -96,6 +101,7 @@ export function BrowseBulkBar({
   onUnsuspend,
   onBury,
   onUnbury,
+  onPostpone,
   onSetFlag,
   onSubmitTags,
   onMoveDeck,
@@ -258,6 +264,13 @@ export function BrowseBulkBar({
             label={t("browse.setDueDate")}
             onSelect={() => onOpenDialog("setDueDate")}
           />
+          {onPostpone && (
+            <ActionMenuItem
+              icon={<Clock />}
+              label={t("study.postpone")}
+              onSelect={() => setBulkAction("postpone")}
+            />
+          )}
           {hasNew && (
             <ActionMenuItem
               icon={<ArrowUpDown />}
@@ -404,6 +417,19 @@ export function BrowseBulkBar({
           {Boolean(moveDeckError) && (
             <span className="text-xs text-destructive">{errorMessage(moveDeckError)}</span>
           )}
+        </div>
+      )}
+
+      {bulkAction === "postpone" && onPostpone && (
+        <div className="max-w-sm border-t border-border/60 pt-2">
+          <PostponeChoices
+            rolloverTime={formatDate(new Date().setHours(4, 0, 0, 0), {
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+            busy={isPostponePending}
+            onSelect={onPostpone}
+          />
         </div>
       )}
     </div>

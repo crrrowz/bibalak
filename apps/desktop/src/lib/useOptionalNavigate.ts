@@ -11,6 +11,8 @@ export type OptionalRouteTarget =
   | "/settings"
   | "/browse"
   | "/add"
+  | "/notetypes"
+  | "/progress"
   | "/stats"
   | "/transcript"
   | "/streak"
@@ -21,16 +23,16 @@ export type OptionalRouteTarget =
  * components render standalone in unit tests without `<RouterProvider>`.
  */
 export function useOptionalNavigate():
-  | ((to: OptionalRouteTarget, search?: Record<string, unknown>) => void)
+  | ((to: OptionalRouteTarget, search?: Record<string, unknown>, hash?: string) => void)
   | null {
   try {
     const navigate = useNavigate();
-    return (to, search) => {
-      if (search) {
-        void navigate({ to, search: search as never });
-      } else {
-        void navigate({ to });
-      }
+    return (to, search, hash) => {
+      void navigate({
+        to,
+        ...(search ? { search: search as never } : {}),
+        ...(hash ? { hash } : {}),
+      });
     };
   } catch {
     return null;

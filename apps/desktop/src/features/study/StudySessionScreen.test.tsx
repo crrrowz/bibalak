@@ -921,12 +921,12 @@ describe("StudySessionScreen feedback (16b)", () => {
       const ring = within(finish).getByRole("progressbar", { name: /21 \/ 20 XP/i });
       expect(ring).toHaveAttribute("aria-valuenow", "21");
 
-      // Streak +1 moment shown with link to /streak
+      // Streak +1 moment shown with link to /progress?tab=month
       expect(finish).toHaveTextContent("Streak +1");
       expect(finish).toHaveTextContent("5 days");
       expect(within(finish).getByRole("link", { name: /Open streak calendar/i })).toHaveAttribute(
         "href",
-        "/streak",
+        "/progress?tab=month",
       );
     } finally {
       setLocale("en");
@@ -1312,8 +1312,14 @@ describe("StudySessionScreen feedback (16b)", () => {
       .mockResolvedValueOnce(card1)
       .mockResolvedValue(card2AfterAgain);
     vi.spyOn(ipc.ipc, "answerCard").mockResolvedValueOnce(card2AfterAgain);
-    vi.spyOn(ipc.ipc, "buryCards").mockResolvedValueOnce();
-    const unburySpy = vi.spyOn(ipc.ipc, "unburyCards").mockResolvedValueOnce();
+    vi.spyOn(ipc.ipc, "postponeCards").mockResolvedValueOnce({
+      count: 1,
+      mode: "buried-tomorrow",
+      return_at_ms: Date.now() + 86_400_000,
+    });
+    const undoSpy = vi
+      .spyOn(ipc.ipc, "undo")
+      .mockResolvedValueOnce({ kind: "bury-cards", count: 1 });
 
     try {
       const { unmount } = render(
@@ -1332,11 +1338,12 @@ describe("StudySessionScreen feedback (16b)", () => {
       await vi.waitFor(() => expect(bar).toHaveAttribute("aria-valuemax", "16"));
       expect(screen.getByText("0 of 16")).toBeInTheDocument();
 
-      // Bury shows toast with Undo that calls ipc.unburyCards([402]).
-      await user.click(screen.getByRole("button", { name: /Hide until tomorrow/i }));
+      // Postpone -> Tomorrow shows toast with Undo that calls ipc.undo().
+      await user.click(screen.getByRole("button", { name: /^Postpone$/i }));
+      await user.click(await screen.findByRole("menuitem", { name: /Tomorrow/i }));
       const undoToastBtn = await screen.findByRole("button", { name: /^Undo$/i });
       await user.click(undoToastBtn);
-      await vi.waitFor(() => expect(unburySpy).toHaveBeenCalledWith([402]));
+      await vi.waitFor(() => expect(undoSpy).toHaveBeenCalledTimes(1));
 
       // Unmount and re-mount immediately (within 30s staleTime) -> must call getNextCard fresh.
       const callsBeforeRemount = nextSpy.mock.calls.length;
@@ -1528,7 +1535,11 @@ describe("StudySessionScreen feedback (16b)", () => {
     vi.spyOn(ipc.ipc, "progressSummary").mockResolvedValue(null as never);
     vi.spyOn(ipc.ipc, "undoStatus").mockResolvedValue(null);
     vi.spyOn(ipc.ipc, "getCollectionPrefs").mockResolvedValue({ rollover_hour: 5 });
-    vi.spyOn(ipc.ipc, "buryCards").mockResolvedValue(undefined);
+    const postponeSpy = vi.spyOn(ipc.ipc, "postponeCards").mockResolvedValue({
+      count: 1,
+      mode: "buried-tomorrow",
+      return_at_ms: new Date("2026-11-30T05:00:00Z").getTime(),
+    });
     vi.spyOn(ipc.ipc, "getNextCard").mockResolvedValue({
       card_id: 650,
       note_id: 65,
@@ -1555,15 +1566,17 @@ describe("StudySessionScreen feedback (16b)", () => {
         </QueryClientProvider>,
       );
 
-      const hideBtn = await screen.findByRole("button", { name: /Hide until tomorrow/i });
-      expect(hideBtn.getAttribute("title")).toMatch(/5:00/);
+      const postponeBtn = await screen.findByRole("button", { name: /^Postpone$/i });
+      expect(postponeBtn.getAttribute("title")).toMatch(/b/i);
       const suspendBtn = screen.getByRole("button", { name: /Suspend/i });
       expect(suspendBtn.getAttribute("title")).toMatch(/Browse/i);
 
-      await user.click(hideBtn);
+      await user.click(postponeBtn);
+      await user.click(await screen.findByRole("menuitem", { name: /Tomorrow/i }));
+      expect(postponeSpy).toHaveBeenCalledWith([650], { kind: "tomorrow" });
       const actionToast = await screen.findByTestId("study-action-toast");
       expect(actionToast).toHaveAttribute("role", "status");
-      expect(actionToast).toHaveTextContent(/Card hidden until tomorrow/i);
+      expect(actionToast).toHaveTextContent(/Back tomorrow/i);
       expect(screen.queryByTestId("study-shortcut-legend")).not.toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: "Close" }));
@@ -1572,17 +1585,17 @@ describe("StudySessionScreen feedback (16b)", () => {
       });
       expect(screen.getByTestId("study-shortcut-legend")).toBeInTheDocument();
 
-      // Hide until tomorrow must also enable Previous card and step back cleanly via ipc.undo().
+      // Postpone must also enable Previous card and step back cleanly via ipc.undo().
       expect(screen.getByTestId("study-prev-card")).toBeEnabled();
-      const undoBurySpy = vi
+      const undoPostponeSpy = vi
         .spyOn(ipc.ipc, "undo")
-        .mockResolvedValueOnce({ kind: "bury-cards", count: 1 });
+        .mockResolvedValueOnce({ kind: "postpone-cards", count: 1 });
       await user.click(screen.getByTestId("study-prev-card"));
-      await vi.waitFor(() => expect(undoBurySpy).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(undoPostponeSpy).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(screen.getByTestId("study-prev-card")).toBeDisabled());
 
       setLocale("ar");
-      expect(await screen.findByRole("button", { name: /إخفاء لباجر/i })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: /^تأجيل$/i })).toBeInTheDocument();
     } finally {
       setLocale("en");
       vi.restoreAllMocks();
@@ -1808,7 +1821,11 @@ describe("StudySessionScreen feedback (16b)", () => {
         flag: 0,
       });
       const suspendSpy = vi.spyOn(ipc.ipc, "suspendCards").mockResolvedValue(undefined);
-      const burySpy = vi.spyOn(ipc.ipc, "buryCards").mockResolvedValue(undefined);
+      const postponeSpy = vi.spyOn(ipc.ipc, "postponeCards").mockResolvedValue({
+        count: 1,
+        mode: "buried-tomorrow",
+        return_at_ms: Date.now() + 86_400_000,
+      });
       const undoSpy = vi.spyOn(ipc.ipc, "undo").mockResolvedValue(null);
 
       render(
@@ -1823,10 +1840,119 @@ describe("StudySessionScreen feedback (16b)", () => {
       await waitFor(() => expect(suspendSpy).toHaveBeenCalledWith([42]));
 
       fireEvent.keyDown(window, { key: "لا", code: "KeyB" });
-      await waitFor(() => expect(burySpy).toHaveBeenCalledWith([42]));
+      const tomorrowItem = await screen.findByRole("menuitem", { name: /باجر/i });
+      expect(tomorrowItem).toHaveFocus();
+      fireEvent.click(tomorrowItem);
+      await waitFor(() => expect(postponeSpy).toHaveBeenCalledWith([42], { kind: "tomorrow" }));
 
       fireEvent.keyDown(window, { key: "ئ", code: "KeyZ" });
       await waitFor(() => expect(undoSpy).toHaveBeenCalledTimes(1));
+    } finally {
+      setLocale("en");
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("FEAT-POSTPONE-2: opens timed postpone menu, submits presets / In N days / Custom, and shows return-time toast", async () => {
+    setLocale("en");
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    vi.spyOn(ipc.ipc, "listDecks").mockResolvedValue([]);
+    vi.spyOn(ipc.ipc, "aiGetConfig").mockResolvedValue(null as never);
+    vi.spyOn(ipc.ipc, "getGameState").mockResolvedValue(null as never);
+    vi.spyOn(ipc.ipc, "getGameDepthState").mockResolvedValue(null as never);
+    vi.spyOn(ipc.ipc, "getMotivationState").mockResolvedValue(null as never);
+    vi.spyOn(ipc.ipc, "progressSummary").mockResolvedValue(null as never);
+    vi.spyOn(ipc.ipc, "undoStatus").mockResolvedValue(null);
+    vi.spyOn(ipc.ipc, "getCollectionPrefs").mockResolvedValue({ rollover_hour: 4 });
+    vi.spyOn(ipc.ipc, "getNextCard").mockResolvedValue({
+      card_id: 700,
+      note_id: 70,
+      deck_id: 1,
+      question: "<b>Front</b>",
+      answer: "<i>Back</i>",
+      again: "1m",
+      hard: "6m",
+      good: "10m",
+      easy: "4d",
+      new_count: 1,
+      learning_count: 0,
+      review_count: 0,
+      card_phase: "new",
+      algorithm: "fsrs",
+      css: "",
+      flag: 0,
+    });
+
+    const todayLater = new Date();
+    todayLater.setMinutes(todayLater.getMinutes() + 10);
+    const futureDate = Date.now() + 3 * 86_400_000;
+    const postponeSpy = vi
+      .spyOn(ipc.ipc, "postponeCards")
+      .mockResolvedValueOnce({
+        count: 1,
+        mode: "snoozed",
+        return_at_ms: todayLater.getTime(),
+      })
+      .mockResolvedValueOnce({
+        count: 1,
+        mode: "days",
+        return_at_ms: futureDate,
+      })
+      .mockResolvedValueOnce({
+        count: 1,
+        mode: "snoozed",
+        return_at_ms: futureDate,
+      });
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <StudySessionScreen />
+        </QueryClientProvider>,
+      );
+
+      // Open with 'b' shortcut -> Tomorrow focused by default
+      await screen.findByRole("button", { name: /^Postpone$/i });
+      fireEvent.keyDown(window, { key: "b", code: "KeyB" });
+      expect(await screen.findByRole("menuitem", { name: /Tomorrow/i })).toHaveFocus();
+      expect(screen.getByRole("menuitem", { name: /1 min/i })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /1 hour/i })).toBeInTheDocument();
+
+      // Click 10 min preset -> shows Back at HH:MM
+      await user.click(screen.getByRole("menuitem", { name: /10 min/i }));
+      await waitFor(() =>
+        expect(postponeSpy).toHaveBeenCalledWith([700], { kind: "minutes", minutes: 10 }),
+      );
+      expect(await screen.findByTestId("study-action-toast")).toHaveTextContent(/Back at/i);
+
+      // Submit In N days -> shows Back on <date>
+      await user.click(screen.getByRole("button", { name: /^Postpone$/i }));
+      const daysInput = await screen.findByLabelText(/Number of days/i);
+      fireEvent.change(daysInput, { target: { value: "5" } });
+      await user.click(screen.getByTestId("postpone-days-apply"));
+      await waitFor(() =>
+        expect(postponeSpy).toHaveBeenCalledWith([700], { kind: "days", days: 5 }),
+      );
+      expect(await screen.findByTestId("study-action-toast")).toHaveTextContent(/Back on/i);
+
+      // Submit Custom future date-time
+      await user.click(screen.getByRole("button", { name: /^Postpone$/i }));
+      const customInput = await screen.findByLabelText(/Return date and time/i);
+      const future = new Date(Date.now() + 2 * 3_600_000);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const localStr = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}T${pad(future.getHours())}:${pad(future.getMinutes())}`;
+      fireEvent.change(customInput, { target: { value: localStr } });
+      await user.click(screen.getByTestId("postpone-custom-apply"));
+      await waitFor(() =>
+        expect(postponeSpy).toHaveBeenCalledWith([700], {
+          kind: "until-ms",
+          until_ms: expect.any(Number),
+        }),
+      );
     } finally {
       setLocale("en");
       vi.restoreAllMocks();

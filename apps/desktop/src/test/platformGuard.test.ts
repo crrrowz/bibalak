@@ -27,4 +27,13 @@ describe("platform guard", () => {
       .map(({ path }) => path);
     expect(offenders).toEqual([]);
   });
+
+  it("contains no jsdom or test-environment sniffing in non-test source files", () => {
+    const offenders = sources(SRC)
+      .map((p) => ({ path: relative(SRC, p).split("\\").join("/"), src: readFileSync(p, "utf8") }))
+      .filter(({ path }) => !/^test\//.test(path) && !/\.test\.tsx?$/.test(path))
+      .filter(({ src }) => /\bjsdom\b/i.test(src))
+      .map(({ path }) => path);
+    expect(offenders).toEqual([]);
+  });
 });

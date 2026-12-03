@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, SlidersHorizontal, X } from "lucide-react";
 import type { DeckConfig, FsrsOptimizeResult } from "@bibalak/ipc-types";
 import {
@@ -14,6 +14,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { formatNumber, t, tn } from "@/lib/i18n";
 import { errorMessage, ipc } from "@/lib/ipc";
 import { queryKeys } from "@/lib/queryKeys";
+import { handleRadioGroupKeyDown } from "@/lib/radioGroupKeys";
 import {
   DECK_CONFIG_DEFAULTS,
   FSRS_ALGORITHM_NAME,
@@ -54,6 +55,7 @@ interface Props {
 }
 
 export function DeckOptionsDialog({ deckId, deckName, onClose, onSaved }: Props) {
+  const queryClient = useQueryClient();
   const [advanced, setAdvanced] = useState<boolean>(readAdvancedPreference);
   const [fsrsParamsOpen, setFsrsParamsOpen] = useState(false);
   const [sm2FineOpen, setSm2FineOpen] = useState(false);
@@ -117,6 +119,17 @@ export function DeckOptionsDialog({ deckId, deckName, onClose, onSaved }: Props)
   });
 
   const nonFilteredDecks = (decksQuery.data ?? []).filter((d) => !d.is_filtered);
+  const currentDeck = (decksQuery.data ?? []).find((d) => d.id === deckId);
+  const parentDeck =
+    currentDeck?.parent_id != null
+      ? (decksQuery.data ?? []).find((d) => d.id === currentDeck.parent_id)
+      : undefined;
+  const inheritedRemoteImages = parentDeck?.effective_remote_images ?? null;
+  const initialRemoteImages = currentDeck?.remote_images ?? null;
+  const [remoteImagesDraft, setRemoteImagesDraft] = useState<boolean | null>(initialRemoteImages);
+  useEffect(() => {
+    setRemoteImagesDraft(currentDeck?.remote_images ?? null);
+  }, [deckId, currentDeck?.remote_images]);
   const sharedDecksQuery = useQuery({
     queryKey: queryKeys.deckPresetSharing(
       cfg?.config_id ?? null,
@@ -156,9 +169,18 @@ export function DeckOptionsDialog({ deckId, deckName, onClose, onSaved }: Props)
     placeholderData: keepPreviousData,
   });
 
+  const remoteImagesChanged = remoteImagesDraft !== initialRemoteImages;
   const saveMut = useMutation({
-    mutationFn: (c: DeckConfig) => ipc.setDeckConfig(c),
+    mutationFn: async (c: DeckConfig) => {
+      await ipc.setDeckConfig(c);
+      if (remoteImagesChanged) {
+        await ipc.setDeckRemoteImages(deckId, remoteImagesDraft);
+      }
+    },
     onSuccess: () => {
+      if (remoteImagesChanged) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.decks });
+      }
       onSaved();
       onClose();
     },
@@ -847,6 +869,66 @@ export function DeckOptionsDialog({ deckId, deckName, onClose, onSaved }: Props)
                     )}
                   </section>
                 )}
+
+                <section className="space-y-2 border-t border-border pt-4">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t("options.section.privacy")}
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
+                      <span>{t("options.remoteImages.label")}</span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                        {t("options.remoteImages.thisDeckOnly")}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {t("options.remoteImages.desc")}
+                    </p>
+                    <div
+                      role="radiogroup"
+                      aria-label={t("options.remoteImages.label")}
+                      className="flex flex-wrap gap-2 pt-1"
+                    >
+                      {(
+                        [
+                          {
+                            value: null,
+                            label:
+                              currentDeck?.parent_id != null
+                                ? inheritedRemoteImages === true
+                                  ? t("options.remoteImages.inheritAllow")
+                                  : inheritedRemoteImages === false
+                                    ? t("options.remoteImages.inheritBlock")
+                                    : t("options.remoteImages.ask")
+                                : t("options.remoteImages.ask"),
+                          },
+                          { value: true, label: t("options.remoteImages.allow") },
+                          { value: false, label: t("options.remoteImages.block") },
+                        ] as const
+                      ).map((opt, idx) => {
+                        const values = [null, true, false] as const;
+                        const selected = remoteImagesDraft === opt.value;
+                        return (
+                          <Button
+                            key={String(opt.value)}
+                            type="button"
+                            size="sm"
+                            variant={selected ? "default" : "outline"}
+                            role="radio"
+                            aria-checked={selected}
+                            tabIndex={selected ? 0 : -1}
+                            onClick={() => setRemoteImagesDraft(opt.value)}
+                            onKeyDown={(e) =>
+                              handleRadioGroupKeyDown(e, values, idx, setRemoteImagesDraft)
+                            }
+                          >
+                            {opt.label}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
               </div>
             )}
           </div>

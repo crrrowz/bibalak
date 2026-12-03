@@ -9,6 +9,7 @@ import { plainTextToEditorHtml } from "@/lib/aiFormat";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { FieldEditor } from "@/components/FieldEditor";
+import { RemoteImagesBanner } from "@/components/RemoteImagesBanner";
 import { EditorToolbar } from "@/components/editor/EditorToolbar";
 import { useActiveFieldEditor } from "@/components/editor/useActiveFieldEditor";
 import { Kbd } from "@/components/Kbd";
@@ -17,6 +18,7 @@ import { maxClozeIndex } from "@/lib/clozeUtils";
 import { htmlToText } from "@/lib/htmlText";
 import { errorMessage, ipc, isTauri } from "@/lib/ipc";
 import { queryKeys } from "@/lib/queryKeys";
+import { hasRemoteHttpsImages } from "@/lib/remoteImages";
 import { t, tn } from "@/lib/i18n";
 import {
   formatAddError,
@@ -28,6 +30,7 @@ import {
 } from "@/lib/noteFieldGroups";
 import { modShortcut } from "@/lib/shortcuts";
 import { useOptionalNavigate } from "@/lib/useOptionalNavigate";
+import { useDeckRemoteImages } from "@/lib/useDeckRemoteImages";
 import { isAiConfigured } from "@/stores/aiSession";
 import { useUi } from "@/stores/ui";
 import { useNoteComposer } from "@/hooks/useNoteComposer";
@@ -66,6 +69,9 @@ export function AddScreen() {
     onSelectDeck: setLastAddDeckId,
     onSelectNotetype: setLastAddNotetypeId,
   });
+  const remotePolicy = useDeckRemoteImages(composer.deckId);
+  const fieldsHaveRemoteHttps = composer.fields.some(hasRemoteHttpsImages);
+  const showRemoteBanner = Boolean(remotePolicy.needsPrompt && fieldsHaveRemoteHttps);
 
   const moreRegionId = useId();
   const [moreExpanded, setMoreExpanded] = useState(() =>
@@ -206,6 +212,7 @@ export function AddScreen() {
           onDestroyEditor={onDestroyEditor}
           options={options}
           mediaFieldKind={mediaKind}
+          allowRemoteImages={remotePolicy.allowRemoteImages}
           onCtrlEnter={() => {
             if (!composer.add.isPending) composer.add.mutate();
           }}
@@ -318,6 +325,14 @@ export function AddScreen() {
                 nextClozeIndex={maxClozeIndex(composer.fields) + 1}
               />
             </div>
+          )}
+
+          {showRemoteBanner && (
+            <RemoteImagesBanner
+              disabled={remotePolicy.isPending}
+              onAllow={() => remotePolicy.setDeckChoice(true)}
+              onKeepBlocked={() => remotePolicy.setDeckChoice(false)}
+            />
           )}
 
           {/* Template front/back fields first */}

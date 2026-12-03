@@ -303,6 +303,7 @@ fn t3_scheduling_flag_controls_card_state_and_revlog() {
             usn: 0,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![bibalak_core::model::Notetype {
             id: 88,

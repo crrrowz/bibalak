@@ -136,6 +136,46 @@ function extractTemplateFieldNames(fmt: string): string[] {
   return names;
 }
 
+export type FieldTemplateRole = "front" | "back" | "both" | "unused";
+
+/**
+ * Determine whether a field is used on card fronts (`qfmt`), backs (`afmt`),
+ * both sides across templates, or unused in all templates.
+ */
+export function getFieldTemplateRole(
+  fieldName: string,
+  templates: TemplateSummary[] | undefined,
+): FieldTemplateRole {
+  const target = fieldName.trim().toLowerCase();
+  if (!target || !templates || templates.length === 0) return "unused";
+
+  let onFront = false;
+  let onBack = false;
+  for (const tpl of templates) {
+    if (extractTemplateFieldNames(tpl.qfmt).some((n) => n.toLowerCase() === target)) {
+      onFront = true;
+    }
+    if (extractTemplateFieldNames(tpl.afmt).some((n) => n.toLowerCase() === target)) {
+      onBack = true;
+    }
+  }
+  if (onFront && onBack) return "both";
+  if (onFront) return "front";
+  if (onBack) return "back";
+  return "unused";
+}
+
+/** Build a `reorder_fields` permutation moving `fromOrd` to `toOrd`. */
+export function buildFieldReorder(length: number, fromOrd: number, toOrd: number): number[] {
+  const order = Array.from({ length }, (_, i) => i);
+  if (fromOrd < 0 || fromOrd >= length || toOrd < 0 || toOrd >= length || fromOrd === toOrd) {
+    return order;
+  }
+  const [moved] = order.splice(fromOrd, 1);
+  order.splice(toOrd, 0, moved);
+  return order;
+}
+
 /**
  * Partitions note-type field indices into:
  * - `primary`: fields referenced by card templates (front template fields first, then back template fields),

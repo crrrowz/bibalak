@@ -144,7 +144,7 @@ export function SessionFinish({
   const goStreak = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (navigate) {
       e.preventDefault();
-      navigate("/streak");
+      navigate("/progress", { tab: "month" });
     }
   };
 
@@ -322,7 +322,7 @@ export function SessionFinish({
 
           {isStreakPlusOne && (
             <a
-              href="/streak"
+              href="/progress?tab=month"
               onClick={goStreak}
               aria-label={t("motivation.streak.openCalendar")}
               data-testid="session-streak-plus-one"

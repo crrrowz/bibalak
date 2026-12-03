@@ -136,6 +136,66 @@ describe("buildFrameDocument", () => {
     expect(doc).not.toMatch(/__TAURI/);
     expect(doc).toContain("event.source !== window.parent");
   });
+
+  it("SRI-FRAME: adds a strict meta CSP dropping https: from img-src and media-src unless allowed, and never allows http:", () => {
+    const blockedDoc = buildFrameDocument({ css: ".card{}" });
+    const parsedBlocked = new DOMParser().parseFromString(blockedDoc, "text/html");
+    const blockedMeta = parsedBlocked.querySelector('meta[http-equiv="Content-Security-Policy"]');
+    expect(blockedMeta).not.toBeNull();
+    const blockedCsp = blockedMeta?.getAttribute("content") ?? "";
+    expect(blockedCsp).toContain("default-src 'none'");
+    expect(blockedCsp).toContain("connect-src 'none'");
+    expect(blockedCsp).toContain("worker-src 'none'");
+
+    const blockedDirectives = Object.fromEntries(
+      blockedCsp
+        .split(";")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => [s.split(/\s+/)[0], s.split(/\s+/).slice(1)]),
+    );
+    expect(blockedDirectives["img-src"]).not.toContain("https:");
+    expect(blockedDirectives["img-src"]).not.toContain("http:");
+    expect(blockedDirectives["img-src"]).toContain("bibalak-media:");
+    expect(blockedDirectives["img-src"]).toContain("data:");
+    expect(blockedDirectives["img-src"]).toContain("blob:");
+    expect(blockedDirectives["media-src"]).not.toContain("https:");
+    expect(blockedDirectives["media-src"]).not.toContain("http:");
+    expect(blockedDirectives["media-src"]).toContain("bibalak-media:");
+
+    const allowedDoc = buildFrameDocument({ css: ".card{}", allowRemoteImages: true });
+    const parsedAllowed = new DOMParser().parseFromString(allowedDoc, "text/html");
+    const allowedCsp =
+      parsedAllowed
+        .querySelector('meta[http-equiv="Content-Security-Policy"]')
+        ?.getAttribute("content") ?? "";
+    const allowedDirectives = Object.fromEntries(
+      allowedCsp
+        .split(";")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => [s.split(/\s+/)[0], s.split(/\s+/).slice(1)]),
+    );
+    expect(allowedDirectives["img-src"]).toContain("https:");
+    expect(allowedDirectives["img-src"]).not.toContain("http:");
+    expect(allowedDirectives["media-src"]).toContain("https:");
+    expect(allowedDirectives["media-src"]).not.toContain("http:");
+  });
+});
+
+describe("CardFace remote image CSP gating (SRI-FRAME)", () => {
+  it("gives a card with <img src='https://example.com/x.png'> the restrictive CSP when blocked and the https CSP when allowed", async () => {
+    const html = '<img src="https://example.com/x.png" alt="remote">';
+    const { frame, rerender } = await renderFace({ html });
+    expect(frame.getAttribute("srcdoc")).toContain('http-equiv="Content-Security-Policy"');
+    expect(frame.getAttribute("srcdoc")).not.toMatch(/img-src[^;]*\bhttps:/);
+
+    rerender(<CardFace html={html} css="" tauri={false} night={false} allowRemoteImages />);
+    await waitFor(() => {
+      const updated = document.querySelector("iframe");
+      expect(updated?.getAttribute("srcdoc")).toMatch(/img-src[^;]*\bhttps:/);
+    });
+  });
 });
 
 describe("cardFrame message & CSS guards (ADR-004 / H1)", () => {

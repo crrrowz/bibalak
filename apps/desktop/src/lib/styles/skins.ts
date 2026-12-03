@@ -32,8 +32,8 @@ export interface StyleSkin {
     streakKeyBase: PluralKey;
     showFreezes: boolean;
     currencyUnit: "gold" | "knowledgePoints";
-    avatarLinkTo: "/character";
-    currencyLinkTo: "/shop" | "/transcript";
+    avatarLinkTo: "/progress?tab=wardrobe" | "/progress?tab=transcript";
+    currencyLinkTo: "/shop" | "/progress?tab=transcript";
     freezeLinkTo: "/plan/habits" | null;
     levelFontClass?: string;
     containerClass: string;
@@ -81,7 +81,7 @@ const GAME_SKIN: StyleSkin = {
     streakKeyBase: "game.hud.streak",
     showFreezes: true,
     currencyUnit: "gold",
-    avatarLinkTo: "/character",
+    avatarLinkTo: "/progress?tab=wardrobe",
     currencyLinkTo: "/shop",
     freezeLinkTo: "/plan/habits",
     levelFontClass: "game-hud-level",
@@ -124,8 +124,8 @@ const SCHOLAR_SKIN: StyleSkin = {
     streakKeyBase: "scholar.hud.streak",
     showFreezes: false,
     currencyUnit: "knowledgePoints",
-    avatarLinkTo: "/character",
-    currencyLinkTo: "/transcript",
+    avatarLinkTo: "/progress?tab=transcript",
+    currencyLinkTo: "/progress?tab=transcript",
     freezeLinkTo: null,
     containerClass: "glass-chrome border-b border-border px-3 py-1.5 sm:px-5",
     xpFillClass: "bg-primary",

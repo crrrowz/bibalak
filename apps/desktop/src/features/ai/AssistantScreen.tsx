@@ -29,7 +29,8 @@ const TOOLS = [
     icon: Compass,
     titleKey: "ai.coach.hubTitle" as const,
     descKey: "ai.coach.description" as const,
-    route: "/stats" as const,
+    route: "/progress" as const,
+    search: { tab: "all" as const },
     actionKey: "ai.coach.openCoach" as const,
   },
 ];
@@ -178,7 +179,11 @@ export function AssistantScreen() {
                         variant="outline"
                         disabled={!aiEnabled}
                         className="w-full"
-                        onClick={() => navigate?.(tool.route)}
+                        onClick={() =>
+                          "search" in tool && tool.search
+                            ? navigate?.(tool.route, tool.search)
+                            : navigate?.(tool.route)
+                        }
                       >
                         {t(tool.actionKey)}
                       </Button>

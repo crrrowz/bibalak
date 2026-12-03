@@ -3,12 +3,12 @@ use bibalak_core::ipc::{
     apply_field_options_to_config, parse_notetype_sort_field, set_notetype_sort_field_in_config,
     FieldOptions,
 };
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{bump_schema_mod, err, FIELD_SEP};
 
 pub fn reorder_fields(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     new_order: &[i64],
     now_ms: i64,
@@ -143,7 +143,7 @@ pub fn reorder_fields(
 
 /// Update Anki-compatible options (`"rtl"`, `"font"`, `"size"`, `"description"`) on a field.
 pub fn save_field_options(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     ord: i64,
     options: &FieldOptions,
@@ -179,12 +179,7 @@ pub fn save_field_options(
 /// Change the note type's sort field (`notetypes.config.$.sortf`) and recompute
 /// `notes.sort_field` + `notes.fields_norm` for all existing notes of this note type
 /// in the same transaction. Duplicate `checksum` stays on the FIRST field (ord 0).
-pub fn set_sort_field(
-    tx: &Transaction<'_>,
-    notetype_id: i64,
-    ord: i64,
-    now_ms: i64,
-) -> CoreResult<()> {
+pub fn set_sort_field(tx: &Connection, notetype_id: i64, ord: i64, now_ms: i64) -> CoreResult<()> {
     let config: Option<String> = tx
         .query_row(
             "SELECT config FROM notetypes WHERE id = ?1",

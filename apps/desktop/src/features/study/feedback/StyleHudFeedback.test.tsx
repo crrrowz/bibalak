@@ -288,7 +288,7 @@ describe("StyleHud feedback (16b)", () => {
     renderHud();
 
     const streakLink = await screen.findByRole("link", { name: /6d streak/i });
-    expect(streakLink).toHaveAttribute("href", "/streak");
+    expect(streakLink).toHaveAttribute("href", "/progress?tab=month");
 
     const miniRing = await screen.findByTestId("goal-ring");
     expect(miniRing).toHaveAttribute("aria-valuenow", "15");

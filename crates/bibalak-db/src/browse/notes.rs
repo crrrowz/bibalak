@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use bibalak_core::error::{CoreError, CoreResult};
 use bibalak_core::ipc::{parse_notetype_sort_field, EmptyCardItem, QualityNoteEdit};
 use bibalak_core::model::NoteSnapshot;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::text::{clean_sort_value, compute_sort_and_checksum, field_checksum, strip_tags};
 use super::{err, join_tags, split_tags, FIELD_SEP};
@@ -343,7 +343,7 @@ pub(super) fn expected_card_ords(
 /// Standard notetypes (kind = 0): one card per template whose front renders non-empty.
 /// Cloze notetypes (kind = 1): one card per cloze ordinal found in active cloze fields.
 pub fn add_note_with_cards(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     deck_id: i64,
     fields: &[String],
@@ -416,7 +416,7 @@ pub fn add_note_with_cards(
 
 /// Insert a batch of notes in a single transaction via [`add_note_with_cards`].
 pub fn add_notes_batch(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     deck_id: i64,
     notes: &[bibalak_core::ipc::BatchNoteInput],
@@ -441,7 +441,7 @@ pub fn restore_notes(
     if snapshots.is_empty() {
         return Ok(());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     for snap in snapshots {
         update_note(&tx, snap.note_id, &snap.fields, &snap.tags, now_ms)?;
     }
@@ -462,7 +462,7 @@ pub fn apply_quality_fixes(
     if edits.is_empty() {
         return Ok(Vec::new());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let mut snapshots: Vec<NoteSnapshot> = Vec::new();
     let mut captured_ids: HashSet<i64> = HashSet::new();
 
@@ -699,7 +699,7 @@ pub fn delete_empty_cards(
     if card_ids.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let empty_ids: HashSet<i64> = find_empty_cards(&tx)?
         .into_iter()
         .map(|c| c.card_id)

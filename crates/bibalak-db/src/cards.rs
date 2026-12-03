@@ -120,22 +120,22 @@ pub fn unsuspend_cards(conn: &Connection, card_ids: &[i64], now_ms: i64) -> Core
     Ok(())
 }
 
-/// Manually bury active cards (queue = -2). Suspended cards (`queue = -1`)
-/// stay suspended rather than being overwritten.
+/// Manually bury active cards (queue = -3, matching Anki `CardQueue::UserBuried`).
+/// Suspended cards (`queue = -1`) stay suspended rather than being overwritten.
 pub fn bury_cards(conn: &Connection, card_ids: &[i64], now_ms: i64) -> CoreResult<()> {
     if card_ids.is_empty() {
         return Ok(());
     }
     let json = serde_json::to_string(card_ids).map_err(err)?;
     conn.execute(
-        r#"UPDATE cards SET queue = -2, "mod" = ?1, usn = -1 WHERE id IN (SELECT value FROM json_each(?2)) AND queue >= 0"#,
+        r#"UPDATE cards SET queue = -3, "mod" = ?1, usn = -1 WHERE id IN (SELECT value FROM json_each(?2)) AND queue >= 0"#,
         params![now_ms, json],
     )
     .map_err(err)?;
     Ok(())
 }
 
-/// Unbury specific buried cards (manual -2 and sibling -3).
+/// Unbury specific buried cards (sibling -2 and manual -3).
 pub fn unbury_cards(conn: &Connection, card_ids: &[i64], now_ms: i64) -> CoreResult<()> {
     if card_ids.is_empty() {
         return Ok(());
@@ -150,8 +150,8 @@ pub fn unbury_cards(conn: &Connection, card_ids: &[i64], now_ms: i64) -> CoreRes
 }
 
 /// Sibling bury: when a note's card is answered, bury all other new/review
-/// cards of that note so they won't appear in the same session (queue = -3).
-/// Returns the IDs of siblings that were newly buried.
+/// cards of that note so they won't appear in the same session (queue = -2,
+/// matching Anki `CardQueue::SchedBuried`). Returns newly buried card IDs.
 pub fn bury_siblings(
     conn: &Connection,
     note_id: i64,
@@ -170,7 +170,7 @@ pub fn bury_siblings(
     if !ids.is_empty() {
         let json = serde_json::to_string(&ids).map_err(err)?;
         conn.execute(
-            r#"UPDATE cards SET queue = -3, "mod" = ?1, usn = -1 WHERE id IN (SELECT value FROM json_each(?2))"#,
+            r#"UPDATE cards SET queue = -2, "mod" = ?1, usn = -1 WHERE id IN (SELECT value FROM json_each(?2))"#,
             params![now_ms, json],
         )
         .map_err(err)?;
@@ -178,7 +178,7 @@ pub fn bury_siblings(
     Ok(ids)
 }
 
-/// Unbury all buried cards in `deck_id` (both manual -2 and sibling -3).
+/// Unbury all buried cards in `deck_id` (both sibling -2 and manual -3).
 /// Called at the start of each study session so the day cutoff is respected.
 pub fn unbury_deck(conn: &Connection, deck_id: i64, now_ms: i64) -> CoreResult<()> {
     conn.execute(
@@ -189,7 +189,7 @@ pub fn unbury_deck(conn: &Connection, deck_id: i64, now_ms: i64) -> CoreResult<(
     Ok(())
 }
 
-/// Unbury all buried cards in the entire collection (manual -2 and sibling -3).
+/// Unbury all buried cards in the entire collection (sibling -2 and manual -3).
 pub fn unbury_all(conn: &Connection, now_ms: i64) -> CoreResult<()> {
     conn.execute(
         r#"UPDATE cards SET queue = CASE WHEN type = 3 THEN 1 ELSE type END, "mod" = ?1, usn = -1 WHERE queue IN (-2, -3)"#,
@@ -197,6 +197,110 @@ pub fn unbury_all(conn: &Connection, now_ms: i64) -> CoreResult<()> {
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// Snooze `card_ids` in `card_snooze` until `until_ms` (ADR-042).
+pub fn snooze_cards(conn: &mut Connection, card_ids: &[i64], until_ms: i64) -> CoreResult<()> {
+    if card_ids.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.savepoint().map_err(err)?;
+    let mut stmt = tx
+        .prepare(
+            "INSERT INTO card_snooze (card_id, until_ms) VALUES (?1, ?2)
+             ON CONFLICT(card_id) DO UPDATE SET until_ms = excluded.until_ms",
+        )
+        .map_err(err)?;
+    for &id in card_ids {
+        stmt.execute(params![id, until_ms]).map_err(err)?;
+    }
+    drop(stmt);
+    tx.commit().map_err(err)?;
+    Ok(())
+}
+
+/// Remove any `card_snooze` rows for `card_ids`.
+pub fn clear_card_snoozes(conn: &Connection, card_ids: &[i64]) -> CoreResult<()> {
+    if card_ids.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(card_ids).map_err(err)?;
+    conn.execute(
+        "DELETE FROM card_snooze WHERE card_id IN (SELECT value FROM json_each(?1))",
+        [json],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Read current `card_snooze` timestamps for `card_ids` in input order.
+pub fn card_snoozes(conn: &Connection, card_ids: &[i64]) -> CoreResult<Vec<(i64, Option<i64>)>> {
+    if card_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let json = serde_json::to_string(card_ids).map_err(err)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT card_id, until_ms FROM card_snooze
+             WHERE card_id IN (SELECT value FROM json_each(?1))",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([json], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(err)?;
+    let mut map = std::collections::HashMap::new();
+    for row in rows {
+        let (id, until) = row.map_err(err)?;
+        map.insert(id, until);
+    }
+    Ok(card_ids
+        .iter()
+        .map(|id| (*id, map.get(id).copied()))
+        .collect())
+}
+
+/// Restore previously snapshotted `card_snooze` entries (used by undo).
+pub fn restore_card_snoozes(
+    conn: &mut Connection,
+    snoozes: &[(i64, Option<i64>)],
+) -> CoreResult<()> {
+    if snoozes.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.savepoint().map_err(err)?;
+    let mut upsert = tx
+        .prepare(
+            "INSERT INTO card_snooze (card_id, until_ms) VALUES (?1, ?2)
+             ON CONFLICT(card_id) DO UPDATE SET until_ms = excluded.until_ms",
+        )
+        .map_err(err)?;
+    let mut del = tx
+        .prepare("DELETE FROM card_snooze WHERE card_id = ?1")
+        .map_err(err)?;
+    for &(id, until) in snoozes {
+        match until {
+            Some(ms) => {
+                upsert.execute(params![id, ms]).map_err(err)?;
+            }
+            None => {
+                del.execute([id]).map_err(err)?;
+            }
+        }
+    }
+    drop(upsert);
+    drop(del);
+    tx.commit().map_err(err)?;
+    Ok(())
+}
+
+/// Return true when `card_id` has an active `card_snooze` row (`until_ms > now_ms`).
+pub fn is_card_snoozed(conn: &Connection, card_id: i64, now_ms: i64) -> CoreResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM card_snooze WHERE card_id = ?1 AND until_ms > ?2)",
+        params![card_id, now_ms],
+        |r| r.get(0),
+    )
+    .map_err(err)
 }
 
 /// Set the flag (0–7) on a list of cards.
@@ -350,7 +454,7 @@ pub fn forget_cards_with_revlog(
     if card_ids.is_empty() {
         return Ok((vec![], vec![]));
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let snapshots = fetch_cards_by_ids(&tx, card_ids)?;
     if snapshots.is_empty() {
         return Ok((vec![], vec![]));
@@ -433,6 +537,11 @@ pub fn forget_cards_with_revlog(
     }
     drop(revlog_stmt);
     drop(stmt);
+    tx.execute(
+        "DELETE FROM card_snooze WHERE card_id IN (SELECT value FROM json_each(?1))",
+        [&ids_json],
+    )
+    .map_err(err)?;
     tx.commit().map_err(err)?;
     Ok((snapshots, revlog_ids))
 }
@@ -477,7 +586,7 @@ pub fn set_due_date(
     if card_ids.is_empty() {
         return Ok(vec![]);
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let snapshots = fetch_cards_by_ids(&tx, card_ids)?;
     if snapshots.is_empty() {
         return Ok(vec![]);
@@ -546,7 +655,7 @@ pub fn reposition_new_cards(
     if card_ids.is_empty() {
         return Ok(vec![]);
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let new_cards: Vec<Card> = fetch_cards_by_ids(&tx, card_ids)?
         .into_iter()
         .filter(|c| c.ctype == 0)
@@ -612,7 +721,7 @@ pub fn restore_cards(conn: &mut Connection, cards: &[Card], now_ms: i64) -> Core
     if cards.is_empty() {
         return Ok(());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let mut stmt = tx
         .prepare(
             r#"UPDATE cards SET
@@ -856,7 +965,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(q, -2);
+        assert_eq!(q, -3);
 
         s.unbury_cards(&[card_id], 1_000).unwrap();
         let q_after: i64 = s

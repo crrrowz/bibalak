@@ -194,84 +194,96 @@ export function DeckTable({
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ node, depth }) => (
-              <tr
-                key={node.deck_id}
-                className="cursor-pointer border-b border-border/50 last:border-0 hover:bg-secondary/40"
-                onClick={() => onSelectDeck(node.deck_id)}
-              >
-                <td className="py-1.5 pe-3" style={{ paddingInlineStart: depth * 16 }}>
-                  <span className="inline-flex items-center gap-1">
-                    {node.children.length > 0 ? (
-                      <button
-                        type="button"
-                        aria-expanded={!collapsed.has(node.deck_id)}
-                        aria-label={
-                          collapsed.has(node.deck_id) ? t("decks.expand") : t("decks.collapse")
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggle(node.deck_id);
-                        }}
-                        className="text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        {collapsed.has(node.deck_id) ? (
-                          <ChevronRight className="size-3.5 rtl:-scale-x-100" />
-                        ) : (
-                          <ChevronDown className="size-3.5" />
-                        )}
-                      </button>
-                    ) : (
-                      <span className="w-3.5" />
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectDeck(node.deck_id);
-                      }}
-                      className="text-start hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {leafLabel(node.name)}
-                    </button>
-                    {filteredSet.has(node.deck_id) && (
-                      <span className="ms-1 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        {t("decks.filteredBadge")}
-                      </span>
-                    )}
-                  </span>
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.total_cards)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.due_today)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.new_count)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.learning_count)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.young_count)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.mature_count)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.suspended_count)}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {node.retention_pct !== null
-                    ? `${formatNumber(node.retention_pct, { maximumFractionDigits: 0 })}%`
-                    : "—"}
-                </td>
-                <td className="py-1.5 pe-3 text-end tabular-nums">
-                  {formatNumber(node.rollup.reviews_7d)}
-                </td>
-              </tr>
-            ))}
+            {rows.map(({ node, depth }) => {
+              const isFiltered = filteredSet.has(node.deck_id);
+              return (
+                <tr
+                  key={node.deck_id}
+                  className={cn(
+                    "border-b border-border/50 last:border-0",
+                    !isFiltered && "cursor-pointer hover:bg-secondary/40",
+                  )}
+                  onClick={!isFiltered ? () => onSelectDeck(node.deck_id) : undefined}
+                >
+                  <td className="py-1.5 pe-3" style={{ paddingInlineStart: depth * 16 }}>
+                    <span className="inline-flex items-center gap-1">
+                      {node.children.length > 0 ? (
+                        <button
+                          type="button"
+                          aria-expanded={!collapsed.has(node.deck_id)}
+                          aria-label={
+                            collapsed.has(node.deck_id) ? t("decks.expand") : t("decks.collapse")
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggle(node.deck_id);
+                          }}
+                          className="text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {collapsed.has(node.deck_id) ? (
+                            <ChevronRight className="size-3.5 rtl:-scale-x-100" />
+                          ) : (
+                            <ChevronDown className="size-3.5" />
+                          )}
+                        </button>
+                      ) : (
+                        <span className="w-3.5" />
+                      )}
+                      {isFiltered ? (
+                        <span className="text-start text-muted-foreground">
+                          {leafLabel(node.name)}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDeck(node.deck_id);
+                          }}
+                          className="text-start hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {leafLabel(node.name)}
+                        </button>
+                      )}
+                      {isFiltered && (
+                        <span className="ms-1 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {t("decks.filteredBadge")}
+                        </span>
+                      )}
+                    </span>
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.total_cards)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.due_today)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.new_count)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.learning_count)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.young_count)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.mature_count)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.suspended_count)}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {node.retention_pct !== null
+                      ? `${formatNumber(node.retention_pct, { maximumFractionDigits: 0 })}%`
+                      : "—"}
+                  </td>
+                  <td className="py-1.5 pe-3 text-end tabular-nums">
+                    {formatNumber(node.rollup.reviews_7d)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

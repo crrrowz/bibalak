@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -44,8 +44,24 @@ vi.mock("@/lib/ipc", () => ({
 
 function setupMocks() {
   (ipc.listNotetypes as ReturnType<typeof vi.fn>).mockResolvedValue([
-    { id: 1, name: "Basic", kind: 0, field_names: ["Front", "Back"], note_count: 1 },
-    { id: 2, name: "Cloze", kind: 1, field_names: ["Text", "Extra"], note_count: 1 },
+    {
+      id: 1,
+      name: "Basic",
+      kind: 0,
+      field_names: ["Front", "Back"],
+      note_count: 2,
+      deck_count: 1,
+      origin: "builtin",
+    },
+    {
+      id: 2,
+      name: "Cloze",
+      kind: 1,
+      field_names: ["Text", "Extra"],
+      note_count: 1,
+      deck_count: 1,
+      origin: "builtin",
+    },
   ]);
   (ipc.getNotetype as ReturnType<typeof vi.fn>).mockImplementation(async (id: number) => {
     if (id === 1) {
@@ -79,9 +95,15 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    window.history.replaceState(null, "", "/notetypes");
   });
 
-  it("A2-32: warns before discarding unsaved CSS edits in Styling tab when switching note types", async () => {
+  it("A2-32: warns before discarding unsaved CSS edits in Code tab when switching note types", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
     setupMocks();
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -91,18 +113,27 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
       </QueryClientProvider>,
     );
 
-    const stylingTab = await screen.findByRole("tab", { name: /Styling/i });
-    await user.click(stylingTab);
+    const codeTab = await screen.findByRole("tab", { name: "Code" });
+    await user.click(codeTab);
 
-    const cssArea = await screen.findByDisplayValue(".card { color: black; }");
-    fireEvent.change(cssArea, { target: { value: ".card { color: crimson; }" } });
+    const codeWorkspace = await screen.findByTestId("studio-code-workspace");
+    await user.click(within(codeWorkspace).getByRole("tab", { name: "Styling" }));
+    const cssEditor = await within(codeWorkspace).findByRole("textbox", { name: "Styling" });
+    await user.click(cssEditor);
+    await user.keyboard(" /* crimson */");
 
-    await user.click(screen.getByRole("button", { name: /Cloze/i }));
+    const list = screen.getByTestId("studio-notetype-list");
+    await user.click(within(list).getByRole("button", { name: /Cloze/i }));
 
-    expect(screen.getByText(/unsaved changes|discard/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("unsaved-changes-dialog")).toBeInTheDocument();
   });
 
   it("A2-33: Cloze template preview provides sample {{c1::...}} content instead of literal '(Text)'", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
     setupMocks();
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -112,7 +143,8 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
       </QueryClientProvider>,
     );
 
-    await user.click(await screen.findByRole("button", { name: /Cloze/i }));
+    const list = await screen.findByTestId("studio-notetype-list");
+    await user.click(within(list).getByRole("button", { name: /Cloze/i }));
 
     await waitFor(() => {
       const clozeCalls = (ipc.previewTemplate as ReturnType<typeof vi.fn>).mock.calls.filter(
@@ -125,6 +157,11 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
   });
 
   it("A2-37: clicking Add Field prompts for a field name instead of immediately calling addField with 'New Field'", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
     setupMocks();
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -133,9 +170,6 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
         <NotetypeScreen />
       </QueryClientProvider>,
     );
-
-    const fieldsTab = await screen.findByRole("tab", { name: /Fields/i });
-    await user.click(fieldsTab);
 
     const addFieldBtn = await screen.findByRole("button", { name: /Add field/i });
     await user.click(addFieldBtn);
@@ -144,6 +178,11 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
   });
 
   it("A2-32: keeps unsaved CSS edits across tab switches", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
     setupMocks();
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -153,17 +192,28 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
       </QueryClientProvider>,
     );
 
-    await user.click(await screen.findByRole("tab", { name: /Styling/i }));
-    const cssArea = await screen.findByDisplayValue(".card { color: black; }");
-    fireEvent.change(cssArea, { target: { value: ".card { color: teal; }" } });
+    await user.click(await screen.findByRole("tab", { name: "Code" }));
+    const codeWorkspace = await screen.findByTestId("studio-code-workspace");
+    await user.click(within(codeWorkspace).getByRole("tab", { name: "Styling" }));
+    await within(codeWorkspace).findByRole("textbox", { name: "Styling" });
+    await user.click(within(codeWorkspace).getByRole("button", { name: ".card.night_mode" }));
 
-    await user.click(screen.getByRole("tab", { name: /Fields/i }));
-    await user.click(screen.getByRole("tab", { name: /Styling/i }));
+    await user.click(screen.getByRole("tab", { name: "Design" }));
+    await user.click(screen.getByRole("tab", { name: "Code" }));
 
-    expect(screen.getByDisplayValue(".card { color: teal; }")).toBeInTheDocument();
+    const refreshed = await screen.findByTestId("studio-code-workspace");
+    await user.click(within(refreshed).getByRole("tab", { name: "Styling" }));
+    expect(
+      (await within(refreshed).findByRole("textbox", { name: "Styling" })).textContent,
+    ).toContain(".card.night_mode");
   });
 
   it("F7: previews templates using real note content and switches sample notes", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    });
     setupMocks();
     (ipc.searchNoteRows as ReturnType<typeof vi.fn>).mockResolvedValue([
       {
@@ -221,7 +271,7 @@ describe("NotetypeScreen guards & preview (A2-32, A2-33, A2-37)", () => {
       </QueryClientProvider>,
     );
 
-    await user.click(await screen.findByRole("tab", { name: /Templates/i }));
+    await user.click(await screen.findByRole("tab", { name: "Code" }));
     await waitFor(() => {
       expect(ipc.previewTemplate).toHaveBeenCalledWith(
         1,

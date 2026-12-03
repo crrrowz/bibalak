@@ -4,6 +4,7 @@ import { Save, Sparkles } from "lucide-react";
 import type { NoteField } from "@bibalak/ipc-types";
 import { AIActionDialog } from "@/components/ai/AIActionDialog";
 import { FieldEditor } from "@/components/FieldEditor";
+import { RemoteImagesBanner } from "@/components/RemoteImagesBanner";
 import { EditorToolbar } from "@/components/editor/EditorToolbar";
 import { useActiveFieldEditor } from "@/components/editor/useActiveFieldEditor";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,9 @@ import { t } from "@/lib/i18n";
 import { ipc } from "@/lib/ipc";
 import { resolveFieldMediaKind } from "@/lib/noteFieldGroups";
 import { queryKeys } from "@/lib/queryKeys";
+import { hasRemoteHttpsImages } from "@/lib/remoteImages";
 import { modShortcut } from "@/lib/shortcuts";
+import { useDeckRemoteImages } from "@/lib/useDeckRemoteImages";
 import { isAiConfigured } from "@/stores/aiSession";
 import { toast } from "@/stores/toast";
 
@@ -47,6 +50,9 @@ export const NoteEditorPanel = forwardRef<
   const [aiApplyVersion, setAiApplyVersion] = useState(0);
   const { activeEditor, onFocusEditor, onDestroyEditor } = useActiveFieldEditor();
   const initialRef = useRef<{ fields: NoteField[]; tags: string } | null>(null);
+  const remotePolicy = useDeckRemoteImages(note.data?.deck_id);
+  const noteHasRemoteHttps = fields.some((f) => hasRemoteHttpsImages(f.value));
+  const showRemoteBanner = Boolean(note.data && remotePolicy.needsPrompt && noteHasRemoteHttps);
 
   useEffect(() => {
     if (note.data) {
@@ -120,6 +126,14 @@ export const NoteEditorPanel = forwardRef<
           </div>
         )}
 
+        {showRemoteBanner && (
+          <RemoteImagesBanner
+            disabled={remotePolicy.isPending}
+            onAllow={() => remotePolicy.setDeckChoice(true)}
+            onKeepBlocked={() => remotePolicy.setDeckChoice(false)}
+          />
+        )}
+
         {fields.map((field, index) => {
           const fieldId = `note-field-${index}`;
           const labelId = `note-field-label-${index}`;
@@ -138,6 +152,7 @@ export const NoteEditorPanel = forwardRef<
                 onDestroyEditor={onDestroyEditor}
                 options={field.options}
                 mediaFieldKind={resolveFieldMediaKind(field.name, field.options)}
+                allowRemoteImages={remotePolicy.allowRemoteImages}
                 onChange={(html) =>
                   setFields((current) =>
                     current.map((f, i) => (i === index ? { ...f, value: html } : f)),

@@ -273,7 +273,7 @@ pub fn find_replace_notes(
         return Ok(vec![]);
     }
 
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let notes = load_notes_for_edit(&tx, note_ids)?;
     let mut field_cache = HashMap::new();
     let mut snapshots = Vec::new();

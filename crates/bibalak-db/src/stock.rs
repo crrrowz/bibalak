@@ -6,7 +6,8 @@
 
 use bibalak_core::error::{CoreError, CoreResult};
 pub use bibalak_core::notetype_preset::DEFAULT_CARD_CSS;
-use rusqlite::{params, Connection, Transaction};
+use bibalak_core::notetype_preset::{STOCK_IMAGE_OCCLUSION_AFMT, STOCK_IMAGE_OCCLUSION_QFMT};
+use rusqlite::{params, Connection};
 
 fn err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Storage(e.to_string())
@@ -109,8 +110,8 @@ const IMAGE_OCCLUSION: StockNotetype = StockNotetype {
     fields: &["Occlusion", "Image", "Header", "Back Extra", "Comments"],
     templates: &[StockTemplate {
         name: "Card 1",
-        qfmt: "{{Header}}<div class=\"keepsake-io-wrap\">{{Image}}{{cloze:Occlusion}}</div>",
-        afmt: "{{Header}}<div class=\"keepsake-io-wrap\">{{Image}}{{cloze:Occlusion}}</div><br><span class=\"keepsake-extra\">{{Back Extra}}</span>",
+        qfmt: STOCK_IMAGE_OCCLUSION_QFMT,
+        afmt: STOCK_IMAGE_OCCLUSION_AFMT,
     }],
     extra_config: Some(r#""kind":"image-occlusion","occlusionMode":"hideAllGuessOne""#),
 };
@@ -132,7 +133,7 @@ pub fn stock_names() -> Vec<&'static str> {
 
 /// If the collection has no note types at all (fresh install), seed all
 /// stock note types. Never touches a collection that already has one.
-pub fn seed_if_empty(tx: &Transaction<'_>, now_ms: i64) -> CoreResult<()> {
+pub fn seed_if_empty(tx: &Connection, now_ms: i64) -> CoreResult<()> {
     let count: i64 = tx
         .query_row("SELECT COUNT(*) FROM notetypes", [], |r| r.get(0))
         .map_err(err)?;

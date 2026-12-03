@@ -63,4 +63,16 @@ pub trait ProgressStore: Send + Sync {
         now_ms: i64,
         created_ms: i64,
     ) -> CoreResult<(Vec<crate::progress::DeckProgress>, usize)>;
+
+    /// Today's breakdown plus the current ISO week (`Mon..Sun`) window, optionally scoped to `deck_ids`.
+    #[allow(clippy::too_many_arguments)]
+    fn progress_window(
+        &self,
+        user_id: &str,
+        deck_ids: Option<&[i64]>,
+        tz_offset_minutes: i32,
+        rollover_hour: u8,
+        now_ms: i64,
+        created_ms: i64,
+    ) -> CoreResult<crate::progress::ProgressWindowDto>;
 }

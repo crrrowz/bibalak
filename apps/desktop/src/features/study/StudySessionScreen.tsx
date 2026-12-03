@@ -31,12 +31,18 @@ import { TutorPanel } from "@/features/study/TutorPanel";
 import { isAiConfigured } from "@/stores/aiSession";
 import { CardFace } from "@/components/CardFace";
 import { DeckOptionsDialog } from "@/components/DeckOptionsDialog";
+import { RemoteImagesBanner } from "@/components/RemoteImagesBanner";
 import { DeckCounts } from "@/components/decks/DeckCounts";
+import type { PostponeTarget } from "@bibalak/ipc-types";
+import { PostponeChoices } from "@/components/study/PostponeMenu";
+import { formatPostponeReturnToast } from "@/lib/postponeFormat";
 import { Kbd } from "@/components/Kbd";
 import { ipc, isTauri, Rating, type RatingValue, type StudyCardWithFlag } from "@/lib/ipc";
 import { queryKeys } from "@/lib/queryKeys";
 import { invalidateTodayCounts } from "@/lib/queryRefresh";
 import { mediaUrl, type QueueEntry } from "@/lib/renderCard";
+import { hasRemoteHttpsImages } from "@/lib/remoteImages";
+import { useDeckRemoteImages } from "@/lib/useDeckRemoteImages";
 import { dur, ease, listItem, staggerList, useReducedMotion } from "@/lib/motion";
 import { useTheme } from "@/stores/theme";
 import { useUi } from "@/stores/ui";
@@ -50,7 +56,12 @@ import { formatUndoAction } from "@/lib/undo";
 const EMPTY_QUEUE: QueueEntry[] = [];
 
 function isStudyStepUndoKind(kind?: string): boolean {
-  return kind === "answer-card" || kind === "bury-cards" || kind === "suspend-cards";
+  return (
+    kind === "answer-card" ||
+    kind === "bury-cards" ||
+    kind === "postpone-cards" ||
+    kind === "suspend-cards"
+  );
 }
 
 const FLAG_COLORS: Record<number, string> = {
@@ -79,6 +90,7 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
   const prefersReduced = useReducedMotion();
   const [revealed, setRevealed] = useState(false);
   const [flagMenuOpen, setFlagMenuOpen] = useState(false);
+  const [postponeMenuOpen, setPostponeMenuOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [tutorOpen, setTutorOpen] = useState(false);
   const [tutorSaveOpen, setTutorSaveOpen] = useState(false);
@@ -99,6 +111,7 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
   const initialStudiedTodayRef = useRef<boolean | null>(null);
   const triggerAvatarReaction = useStudyFeedbackStore((s) => s.triggerAvatarReaction);
   const flagRef = useRef<HTMLDivElement>(null);
+  const postponeRef = useRef<HTMLDivElement>(null);
 
   const progressQuery = useProgressSummary(tauri);
   const motivationQuery = useMotivationState();
@@ -254,23 +267,13 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
     },
   });
 
-  const unburyMut = useMutation({
-    mutationFn: (cardId: number) => ipc.unburyCards([cardId]),
-    onSuccess: () => {
-      setActionToast(null);
-      setSessionUndoSteps((n) => Math.max(0, n - 1));
-      void queryClient.refetchQueries({ queryKey: queryKeys.queue(String(deckId)) });
-      void invalidateTodayCounts(queryClient);
-    },
-  });
-
-  const buryMut = useMutation({
-    mutationFn: (cardId: number) => ipc.buryCards([cardId]),
-    onSuccess: (_data, cardId) => {
+  const postponeMut = useMutation({
+    mutationFn: ({ cardId, target }: { cardId: number; target: PostponeTarget }) =>
+      ipc.postponeCards([cardId], target),
+    onSuccess: (outcome) => {
+      setPostponeMenuOpen(false);
       setSessionUndoSteps((n) => n + 1);
-      showActionToast(t("study.toast.buried", { time: rolloverTime }), () =>
-        unburyMut.mutate(cardId),
-      );
+      showActionToast(formatPostponeReturnToast(outcome, locale), () => undoMut.mutate());
       void queryClient
         .refetchQueries({ queryKey: queryKeys.queue(String(deckId)) })
         .then(() => setRevealed(false));
@@ -328,6 +331,11 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
 
   const waitingForFirstFetch = !cardQuery.isFetchedAfterMount;
   const card = waitingForFirstFetch ? null : (cardQuery.data ?? null);
+  const remotePolicy = useDeckRemoteImages(card?.deck_id ?? deckId);
+  const cardHasRemoteHttps = card
+    ? hasRemoteHttpsImages(card.question) || hasRemoteHttpsImages(card.answer)
+    : false;
+  const showRemoteBanner = Boolean(card && remotePolicy.needsPrompt && cardHasRemoteHttps);
   const finishDeckCardIdsQuery = useQuery({
     queryKey: queryKeys.deckCardIds(deckId, true),
     queryFn: async () => (await ipc.deckCardIds(deckId, true)) ?? null,
@@ -339,8 +347,7 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
     finishDeckCardIdsQuery.data.length === 0;
   const cardFlag = card?.flag ?? 0;
   currentRemainingRef.current = card ? card.new_count + card.learning_count + card.review_count : 0;
-  const actionBusy =
-    suspendMut.isPending || buryMut.isPending || unburyMut.isPending || flagMut.isPending;
+  const actionBusy = suspendMut.isPending || postponeMut.isPending || flagMut.isPending;
 
   const night = useTheme((s) => s.resolved === "dark");
   const [frontPrepared, setFrontPrepared] = useState<{
@@ -447,16 +454,23 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
     };
   }, [tauri, activeSideKey, playState, currentQueue]);
 
-  // Close flag menu on outside click.
+  // Close flag & postpone menus on outside click.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
-      if (flagRef.current && !flagRef.current.contains(e.target as Node)) {
+      if (flagMenuOpen && flagRef.current && !flagRef.current.contains(e.target as Node)) {
         setFlagMenuOpen(false);
       }
+      if (
+        postponeMenuOpen &&
+        postponeRef.current &&
+        !postponeRef.current.contains(e.target as Node)
+      ) {
+        setPostponeMenuOpen(false);
+      }
     };
-    if (flagMenuOpen) document.addEventListener("mousedown", handler);
+    if (flagMenuOpen || postponeMenuOpen) document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
-  }, [flagMenuOpen]);
+  }, [flagMenuOpen, postponeMenuOpen]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -466,8 +480,18 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement;
 
-      // Esc closes an open Tutor panel first, or exits focus mode.
+      // Esc closes an open menu / Tutor panel first, or exits focus mode.
       if (e.key === "Escape") {
+        if (postponeMenuOpen) {
+          e.preventDefault();
+          setPostponeMenuOpen(false);
+          return;
+        }
+        if (flagMenuOpen) {
+          e.preventDefault();
+          setFlagMenuOpen(false);
+          return;
+        }
         if (tutorOpen && !tutorSaveOpen) {
           e.preventDefault();
           setTutorOpen(false);
@@ -505,6 +529,15 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
 
       if (tutorOpen) return;
 
+      if (matchesKey(e, "KeyB", "b") && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setFlagMenuOpen(false);
+        setPostponeMenuOpen((open) => !open);
+        return;
+      }
+
+      if (postponeMenuOpen) return;
+
       if (matchesKey(e, "KeyR", "r") && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         replayAudio();
@@ -531,10 +564,6 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
         e.preventDefault();
         suspendMut.mutate(card.card_id);
       }
-      if (matchesKey(e, "KeyB", "b") && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault();
-        buryMut.mutate(card.card_id);
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -544,7 +573,8 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
     answerMut,
     actionBusy,
     suspendMut,
-    buryMut,
+    postponeMenuOpen,
+    flagMenuOpen,
     undoMut,
     replayAudio,
     focusMode,
@@ -734,6 +764,14 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
           transition={{ duration: fadeDuration, ease }}
           className={`relative z-10 mx-auto flex w-full min-h-0 flex-1 flex-col px-3 py-4 sm:px-6 sm:py-8 ${focusMode ? "max-w-3xl" : "max-w-2xl"}`}
         >
+          {showRemoteBanner && (
+            <RemoteImagesBanner
+              className="mb-3"
+              disabled={remotePolicy.isPending}
+              onAllow={() => remotePolicy.setDeckChoice(true)}
+              onKeepBlocked={() => remotePolicy.setDeckChoice(false)}
+            />
+          )}
           {/* Card — 3D flip (or plain div for reduced-motion) */}
           {prefersReduced ? (
             <CardFace
@@ -743,6 +781,7 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
               tauri={tauri}
               night={night}
               scale={studyScale}
+              allowRemoteImages={remotePolicy.allowRemoteImages}
               className="keepsake-card min-h-0 flex-1 rounded-xl border border-border bg-card p-4 sm:p-8 overflow-auto"
               onQueue={(items) =>
                 revealed
@@ -767,6 +806,7 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
                   tauri={tauri}
                   night={night}
                   scale={studyScale}
+                  allowRemoteImages={remotePolicy.allowRemoteImages}
                   className="keepsake-card absolute inset-0 rounded-xl border border-border bg-card p-4 sm:p-8 overflow-auto"
                   style={{ backfaceVisibility: "hidden" }}
                   onQueue={(items) => setFrontPrepared({ cardId: card.card_id, items })}
@@ -779,6 +819,7 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
                   tauri={tauri}
                   night={night}
                   scale={studyScale}
+                  allowRemoteImages={remotePolicy.allowRemoteImages}
                   className="keepsake-card absolute inset-0 rounded-xl border border-border bg-card p-4 sm:p-8 overflow-auto"
                   style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
                   onQueue={(items) => setBackPrepared({ cardId: card.card_id, items })}
@@ -895,17 +936,39 @@ function Session({ deckId, onExit }: { deckId: number; onExit: () => void }) {
                   <MinusCircle className="size-3.5" />
                   {t("study.suspend")}
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
-                  disabled={actionBusy}
-                  onClick={() => buryMut.mutate(card.card_id)}
-                  title={t("study.hideTomorrowHint", { time: rolloverTime })}
-                >
-                  <SkipForward className="size-3.5" />
-                  {t("study.hideTomorrow")}
-                </Button>
+                <div className="relative" ref={postponeRef}>
+                  <Button
+                    variant={postponeMenuOpen ? "secondary" : "ghost"}
+                    size="sm"
+                    className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+                    aria-haspopup="menu"
+                    aria-expanded={postponeMenuOpen}
+                    disabled={actionBusy}
+                    onClick={() => {
+                      setFlagMenuOpen(false);
+                      setPostponeMenuOpen((open) => !open);
+                    }}
+                    title={t("study.postponeHint")}
+                  >
+                    <SkipForward className="size-3.5 rtl:-scale-x-100" />
+                    {t("study.postpone")}
+                  </Button>
+                  {postponeMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label={t("study.postpone.menuLabel")}
+                      className="bg-popover absolute bottom-full end-0 z-20 mb-1 w-72 rounded-lg border border-border p-2.5 shadow-md"
+                    >
+                      <PostponeChoices
+                        rolloverTime={rolloverTime}
+                        busy={postponeMut.isPending}
+                        menuSemantics
+                        autoFocusTomorrow
+                        onSelect={(target) => postponeMut.mutate({ cardId: card.card_id, target })}
+                      />
+                    </div>
+                  )}
+                </div>
                 <div className="relative" ref={flagRef}>
                   <Button
                     variant="ghost"

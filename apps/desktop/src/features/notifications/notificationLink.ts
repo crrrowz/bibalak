@@ -1,12 +1,22 @@
+import type { OptionalRouteTarget } from "@/lib/useOptionalNavigate";
+
+/**
+ * Parse a notification link string (e.g. `"/progress?tab=all#achievements"`)
+ * into a route path, search object, and optional hash and invoke `navigate`.
+ */
 export function navigateToNotificationLink(
   link: string,
-  navigate: ((to: never, search?: Record<string, unknown>) => void) | null,
+  navigate:
+    | ((to: OptionalRouteTarget, search?: Record<string, unknown>, hash?: string) => void)
+    | null,
 ): void {
   if (!navigate) return;
-  const [rawPath, rawSearch] = link.split("?");
-  const path = rawPath || "/";
+  const [withoutHash, rawHash] = link.split("#");
+  const hash = rawHash && rawHash.length > 0 ? rawHash : undefined;
+  const [rawPath, rawSearch] = (withoutHash ?? "").split("?");
+  const path = (rawPath || "/") as OptionalRouteTarget;
   if (!rawSearch) {
-    navigate(path as never);
+    navigate(path, undefined, hash);
     return;
   }
   const search: Record<string, unknown> = {};
@@ -14,5 +24,5 @@ export function navigateToNotificationLink(
   for (const [k, v] of params.entries()) {
     search[k] = v;
   }
-  navigate(path as never, search);
+  navigate(path, search, hash);
 }

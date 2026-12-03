@@ -32,7 +32,10 @@ impl Collection {
         // 2. Apply remote delta (with ADR-014 LWW and tombstone reconciliation)
         let summary = self.storage.apply_sync_delta(delta, new_usn, now_ms)?;
 
-        // 3. Emit schema changed event to notify active screens
+        // 3. Clear local undo journal (remote changes invalidate before-snapshots, ADR-041)
+        self.clear_undo();
+
+        // 4. Emit schema changed event to notify active screens
         self.events.emit(DomainEvent::SchemaChanged);
 
         Ok(summary)

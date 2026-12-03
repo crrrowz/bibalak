@@ -27,6 +27,8 @@ export function formatUndoAction(action: ExtendedUndoAction): string {
       return tn("undo.action.buryCards", action.count);
     case "unbury-cards":
       return tn("undo.action.unburyCards", action.count);
+    case "postpone-cards":
+      return tn("undo.action.postponeCards", action.count);
     case "move-cards":
       return tn("undo.action.moveCards", action.count);
     case "set-card-flag":
@@ -43,6 +45,10 @@ export function formatUndoAction(action: ExtendedUndoAction): string {
       return tn("undo.action.addNote", action.count);
     case "edit-note":
       return t("undo.action.editNote");
+    case "delete-note":
+      return tn("undo.action.deleteNote", action.count);
+    case "tag-notes":
+      return tn("undo.action.tagNotes", action.count);
     case "quality-fixes":
       return tn("undo.action.qualityFixes", action.count);
     case "complete-task":

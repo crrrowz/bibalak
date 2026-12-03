@@ -250,9 +250,11 @@ describe("NotificationEventWatcher (16h)", () => {
 
     const itemsAfterFirst = useNotificationStore.getState().items;
     expect(itemsAfterFirst.filter((i) => i.kind === "quest")).toHaveLength(3);
-    for (const item of itemsAfterFirst) {
-      expect(item.link).toBe("/quests");
-    }
+    expect(itemsAfterFirst.map((i) => i.link).sort()).toEqual([
+      "/progress?tab=month",
+      "/progress?tab=today",
+      "/progress?tab=week",
+    ]);
 
     // Re-emitting the same completed snapshot (or after undo + redo on the same day) deduplicates cleanly.
     act(() => {
@@ -333,8 +335,8 @@ describe("NotificationEventWatcher (16h)", () => {
     const items = useNotificationStore.getState().items;
     expect(items.filter((i) => i.kind === "goal")).toHaveLength(1);
     expect(items.filter((i) => i.kind === "freeze")).toHaveLength(1);
-    expect(items.find((i) => i.kind === "goal")?.link).toBe("/streak");
-    expect(items.find((i) => i.kind === "freeze")?.link).toBe("/streak");
+    expect(items.find((i) => i.kind === "goal")?.link).toBe("/progress?tab=month");
+    expect(items.find((i) => i.kind === "freeze")?.link).toBe("/progress?tab=month");
 
     // Repeating same day goal / auto_frozen_day does not notify a second time.
     act(() => {

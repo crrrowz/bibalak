@@ -131,10 +131,10 @@ export function TodayCard({ decks, onStudy }: TodayCardProps) {
     count: formatNumber(state.current_streak),
   });
 
-  const go = (to: "/streak" | "/quests") => (e: React.MouseEvent<HTMLAnchorElement>) => {
+  const goProgress = (tab: "month" | "today") => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (navigate) {
       e.preventDefault();
-      navigate(to);
+      navigate("/progress", { tab });
     }
   };
 
@@ -247,8 +247,8 @@ export function TodayCard({ decks, onStudy }: TodayCardProps) {
                 <span>{t("motivation.today.xpGoalHint")}</span>
 
                 <a
-                  href="/streak"
-                  onClick={go("/streak")}
+                  href="/progress?tab=month"
+                  onClick={goProgress("month")}
                   aria-label={t("motivation.streak.openCalendar")}
                   className="inline-flex min-h-[24px] items-center gap-1 rounded-md border border-border/70 bg-secondary/45 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
@@ -322,8 +322,8 @@ export function TodayCard({ decks, onStudy }: TodayCardProps) {
 
         {/* Compact 3 daily quests bar */}
         <a
-          href="/quests"
-          onClick={go("/quests")}
+          href="/progress?tab=today"
+          onClick={goProgress("today")}
           className="group flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-border/70 bg-secondary/25 px-3 py-2 text-xs transition-colors hover:bg-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className="font-medium text-foreground">{t(questsPreviewKey)}:</span>

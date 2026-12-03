@@ -12,14 +12,7 @@ type IpcResult<T> = Result<T, IpcError>;
 
 #[tauri::command]
 pub async fn list_decks(app: AppHandle) -> IpcResult<Vec<DeckSummary>> {
-    with_collection(app, |collection| {
-        Ok(collection
-            .list_decks_with_counts()?
-            .into_iter()
-            .map(|(deck, counts)| DeckSummary::with_counts(deck, counts))
-            .collect())
-    })
-    .await
+    with_collection(app, |collection| Ok(collection.list_deck_summaries()?)).await
 }
 
 #[tauri::command]
@@ -49,8 +42,8 @@ pub async fn delete_deck(app: AppHandle, id: i64) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn undo(app: AppHandle) -> IpcResult<Option<UndoAction>> {
-    with_collection(app, |collection| Ok(collection.undo()?)).await
+pub async fn undo(app: AppHandle, entry_id: Option<i64>) -> IpcResult<Option<UndoAction>> {
+    with_collection(app, move |collection| Ok(collection.undo_entry(entry_id)?)).await
 }
 
 #[tauri::command]
@@ -116,6 +109,19 @@ pub async fn set_local_offset(app: AppHandle, minutes: i32) -> IpcResult<()> {
 pub async fn set_deck_collapsed(app: AppHandle, deck_id: i64, collapsed: bool) -> IpcResult<()> {
     with_collection(app, move |collection| {
         collection.set_deck_collapsed(deck_id, collapsed)?;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_deck_remote_images(
+    app: AppHandle,
+    deck_id: i64,
+    allow: Option<bool>,
+) -> IpcResult<()> {
+    with_collection(app, move |collection| {
+        collection.set_deck_remote_images(deck_id, allow)?;
         Ok(())
     })
     .await

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use bibalak_core::error::{CoreError, CoreResult};
 use bibalak_core::ipc::{
     parse_field_options, parse_notetype_sort_field, FieldSummary, NotetypeDetail, TemplateSummary,
@@ -6,7 +8,7 @@ use bibalak_core::notetype_preset::{
     detect_stock_preset, is_image_occlusion_config, parse_keepsake_preset,
     set_keepsake_preset_in_config, CompiledNotetype, NotetypePreset,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{bump_schema_mod, err};
 
@@ -97,7 +99,7 @@ pub fn get_notetype_detail(
 /// (adding/removing card templates and bumping `schema_mod` only when template
 /// count changes).
 pub fn save_notetype_preset(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     preset: &NotetypePreset,
     compiled: Option<&CompiledNotetype>,
@@ -214,12 +216,7 @@ pub fn save_notetype_css(
     Ok(())
 }
 
-pub fn create_notetype(
-    tx: &Transaction<'_>,
-    name: &str,
-    kind: i64,
-    now_ms: i64,
-) -> CoreResult<i64> {
+pub fn create_notetype(tx: &Connection, name: &str, kind: i64, now_ms: i64) -> CoreResult<i64> {
     let css_escaped = serde_json::to_string(crate::stock::DEFAULT_CARD_CSS).map_err(err)?;
     let config = format!("{{\"css\":{css_escaped}}}");
     tx.execute(
@@ -272,7 +269,7 @@ pub fn create_notetype(
     Ok(id)
 }
 
-pub fn delete_notetype(tx: &Transaction<'_>, notetype_id: i64, now_ms: i64) -> CoreResult<()> {
+pub fn delete_notetype(tx: &Connection, notetype_id: i64, now_ms: i64) -> CoreResult<()> {
     let note_count: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM notes WHERE notetype_id = ?1",
@@ -330,10 +327,31 @@ pub fn rename_notetype(
     Ok(())
 }
 
+/// Distinct deck count per note type in one grouped SQL query (`NTR2-META`).
+pub fn deck_counts_by_notetype(conn: &Connection) -> CoreResult<HashMap<i64, u32>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.notetype_id, COUNT(DISTINCT c.deck_id)
+             FROM cards c
+             JOIN notes n ON n.id = c.note_id
+             GROUP BY n.notetype_id",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))
+        .map_err(err)?;
+    let mut counts = HashMap::new();
+    for row in rows {
+        let (notetype_id, count) = row.map_err(err)?;
+        counts.insert(notetype_id, count);
+    }
+    Ok(counts)
+}
+
 /// Clone a note type (fields with configs, templates with configs, CSS, sort field)
 /// under `new_name` with zero notes.
 pub fn duplicate_notetype(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     new_name: &str,
     now_ms: i64,
@@ -657,5 +675,149 @@ mod tests {
         assert!(s.rename_notetype(second, "   ", 2_000).is_err());
         // Renaming to its own name (changing case) is permitted.
         s.rename_notetype(second, "second", 2_000).unwrap();
+    }
+
+    #[test]
+    fn preview_notetype_preset_writes_nothing_and_matches_compile_preset() {
+        use bibalak_core::notetype_preset::{
+            compile_preset, LayoutId, NotetypePreset, StyleAlign, StylePresetId,
+        };
+        use bibalak_core::{Collection, SystemClock};
+        use std::sync::Arc;
+
+        let s = SqliteStorage::open_in_memory().unwrap();
+        s.ensure_collection(1_000).unwrap();
+        let nt_id = s.create_notetype("PreviewCheck", 0, 1_000).unwrap();
+        let (note_id, _) = s
+            .add_note_with_cards(nt_id, 1, &["Real Q".into(), "Real A".into()], &[], 1_100)
+            .unwrap();
+
+        let col = Collection::new(Box::new(s), Arc::new(SystemClock)).unwrap();
+        let before = col.get_notetype_detail(nt_id).unwrap().unwrap();
+
+        let mut unsaved = NotetypePreset::for_layout(LayoutId::BasicReversed);
+        unsaved.style.preset = StylePresetId::CleanSans;
+        unsaved.style.align = StyleAlign::Center;
+        let expected = compile_preset(&unsaved, &before.fields).unwrap();
+
+        let with_note = col
+            .prepare_preset_preview(nt_id, &unsaved, 1, Some(note_id))
+            .unwrap();
+        assert_eq!(with_note.template, expected.templates[1]);
+        assert_eq!(with_note.css, expected.css);
+        assert_eq!(
+            with_note.fields,
+            vec![
+                ("Front".to_string(), "Real Q".to_string()),
+                ("Back".to_string(), "Real A".to_string()),
+            ]
+        );
+
+        let with_placeholders = col
+            .prepare_preset_preview(nt_id, &unsaved, 0, None)
+            .unwrap();
+        assert_eq!(with_placeholders.template, expected.templates[0]);
+        assert_eq!(
+            with_placeholders.fields,
+            vec![
+                ("Front".to_string(), "(Front)".to_string()),
+                ("Back".to_string(), "(Back)".to_string()),
+            ]
+        );
+
+        // Must not mutate templates, css, or preset in DB.
+        let after = col.get_notetype_detail(nt_id).unwrap().unwrap();
+        let tmpl_tuple = |t: &bibalak_core::ipc::TemplateSummary| {
+            (t.ord, t.name.clone(), t.qfmt.clone(), t.afmt.clone())
+        };
+        assert_eq!(
+            after.templates.iter().map(tmpl_tuple).collect::<Vec<_>>(),
+            before.templates.iter().map(tmpl_tuple).collect::<Vec<_>>()
+        );
+        assert_eq!(after.css, before.css);
+        assert_eq!(after.preset, before.preset);
+    }
+
+    #[test]
+    fn ntr2_meta_notetype_summary_computes_distinct_deck_count_and_origins() {
+        use bibalak_core::ipc::NotetypeOrigin;
+        use bibalak_core::{Collection, SystemClock};
+        use std::sync::Arc;
+
+        let s = SqliteStorage::open_in_memory().unwrap();
+        s.ensure_collection(1_000).unwrap();
+        let stock_id = s.add_stock_notetype(0, 1_000).unwrap();
+        let custom_id = s.create_notetype("CustomNote", 0, 1_000).unwrap();
+        s.save_notetype_css(custom_id, ".card { color: purple; }", 1_100)
+            .unwrap();
+        let legacy_imported_id = s.create_notetype("LegacyImport", 0, 1_000).unwrap();
+        s.lock()
+            .execute(
+                "UPDATE notetypes SET config = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    r#"{"css":".card {}","originalStockKind":1}"#,
+                    legacy_imported_id
+                ],
+            )
+            .unwrap();
+
+        let d2 = s.create_deck("DeckTwo", 1_000).unwrap().id;
+        // Two notes in deck 1 and one note in deck d2 -> deck_count must be 2 distinct decks.
+        s.add_note_with_cards(stock_id, 1, &["Q1".into(), "A1".into()], &[], 1_200)
+            .unwrap();
+        s.add_note_with_cards(stock_id, 1, &["Q2".into(), "A2".into()], &[], 1_201)
+            .unwrap();
+        s.add_note_with_cards(stock_id, d2, &["Q3".into(), "A3".into()], &[], 1_202)
+            .unwrap();
+
+        let col = Collection::new(Box::new(s), Arc::new(SystemClock)).unwrap();
+        let list = col.list_notetypes().unwrap();
+        let find = |id: i64| list.iter().find(|n| n.id == id).unwrap();
+
+        assert_eq!(find(stock_id).origin, NotetypeOrigin::Builtin);
+        assert_eq!(find(stock_id).deck_count, 2);
+        assert_eq!(find(stock_id).note_count, 3);
+
+        assert_eq!(find(custom_id).origin, NotetypeOrigin::User);
+        assert_eq!(find(custom_id).deck_count, 0);
+
+        assert_eq!(find(legacy_imported_id).origin, NotetypeOrigin::Imported);
+        assert_eq!(find(legacy_imported_id).deck_count, 0);
+    }
+
+    #[test]
+    fn ntr2_rev5_seeded_image_occlusion_is_builtin_and_modified_is_user_or_imported() {
+        use bibalak_core::ipc::NotetypeOrigin;
+        use bibalak_core::{Collection, SystemClock};
+        use std::sync::Arc;
+
+        let s = SqliteStorage::open_in_memory().unwrap();
+        s.ensure_collection(1_000).unwrap();
+        // Seed stock Image Occlusion (index 5 in stock::ALL)
+        let stock_io_id = s.add_stock_notetype(5, 1_000).unwrap();
+        // Clone/modify CSS -> User
+        let modified_css_io_id = s.add_stock_notetype(5, 1_050).unwrap();
+        s.save_notetype_css(modified_css_io_id, ".card { color: navy; }", 1_100)
+            .unwrap();
+        // Clone with imported marker + modified CSS -> Imported
+        let imported_io_id = s.add_stock_notetype(5, 1_150).unwrap();
+        s.lock()
+            .execute(
+                "UPDATE notetypes SET config = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    r#"{"css":".card { color: teal; }","kind":"image-occlusion","keepsakeOrigin":"import"}"#,
+                    imported_io_id
+                ],
+            )
+            .unwrap();
+
+        let col = Collection::new(Box::new(s), Arc::new(SystemClock)).unwrap();
+        let list = col.list_notetypes().unwrap();
+        let find = |id: i64| list.iter().find(|n| n.id == id).unwrap();
+
+        assert_eq!(find(stock_io_id).origin, NotetypeOrigin::Builtin);
+        assert_eq!(find(stock_io_id).is_image_occlusion, Some(true));
+        assert_eq!(find(modified_css_io_id).origin, NotetypeOrigin::User);
+        assert_eq!(find(imported_io_id).origin, NotetypeOrigin::Imported);
     }
 }

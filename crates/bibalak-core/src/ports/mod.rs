@@ -21,6 +21,7 @@ pub mod productivity;
 pub mod progress;
 pub mod study;
 pub mod sync;
+pub mod undo;
 
 pub use browse::BrowseStore;
 pub use deck::{DeckStore, RemovedDeck};
@@ -32,6 +33,7 @@ pub use productivity::ProductivityStore;
 pub use progress::ProgressStore;
 pub use study::{DeckResetSnapshot, SimCardSnapshot, StudyQueue, StudyStore, WorkloadSnapshot};
 pub use sync::SyncStore;
+pub use undo::{PersistedUndoRow, UndoStore};
 
 /// Source of "now", injectable so scheduler tests are deterministic across the
 /// day cutoff and time zones. The engine must never read the wall clock except
@@ -108,6 +110,7 @@ pub trait Storage:
     + ProgressStore
     + ProductivityStore
     + GameStore
+    + UndoStore
     + Send
     + Sync
 {
@@ -124,6 +127,7 @@ impl<T> Storage for T where
         + ProgressStore
         + ProductivityStore
         + GameStore
+        + UndoStore
         + Send
         + Sync
 {
@@ -225,6 +229,7 @@ mod tests {
             + ProgressStore
             + ProductivityStore
             + GameStore
+            + UndoStore
             + Send
             + Sync,
     {

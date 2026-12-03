@@ -47,7 +47,15 @@ describe("BrowseScreen today rollover (A1-11)", () => {
       },
     ]);
     vi.mocked(ipc.listNotetypes).mockResolvedValue([
-      { id: 1, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 1 },
+      {
+        id: 1,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     vi.mocked(ipc.getStats).mockResolvedValue({
       today: 1,

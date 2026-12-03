@@ -6,6 +6,7 @@ import {
 } from "@/components/avatar/layers/game/pets";
 import { Button } from "@/components/ui/button";
 import { formatNumber, t } from "@/lib/i18n";
+import { useReducedMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { MAX_PET_BOND, PET_SPECIES_LOCALE, PET_VARIANT_LOCALE } from "./depthCatalog";
 import { useGameDepthState, useSetActivePetMutation } from "./useGameDepth";
@@ -15,6 +16,7 @@ import { useGameDepthState, useSetActivePetMutation } from "./useGameDepth";
  * Shows unlocked companions, bond progress (0..50), and Companion/Mount toggle at 50.
  */
 export function StablePanel() {
+  const reducedMotion = Boolean(useReducedMotion());
   const depthQuery = useGameDepthState();
   const setActivePet = useSetActivePetMutation();
 
@@ -27,7 +29,10 @@ export function StablePanel() {
         {Array.from({ length: 3 }, (_, idx) => (
           <div
             key={idx}
-            className="h-36 animate-pulse rounded-xl border border-border bg-card p-4"
+            className={cn(
+              "h-36 rounded-xl border border-border bg-card p-4",
+              !reducedMotion && "animate-pulse",
+            )}
           />
         ))}
       </div>
@@ -71,7 +76,8 @@ export function StablePanel() {
             <article
               key={pet.id}
               className={cn(
-                "flex flex-col justify-between gap-3 rounded-xl border bg-card p-4 transition-colors",
+                "flex flex-col justify-between gap-3 rounded-xl border bg-card p-4",
+                reducedMotion ? "transition-none" : "transition-colors",
                 pet.is_active ? "border-primary" : "border-border",
               )}
             >

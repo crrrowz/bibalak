@@ -9,8 +9,38 @@ up to 0.1.0-beta.3 are Synapse's history.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
 ### Added
 
+- **Card Studio for note types (NTR0–NTR7, D57):** one screen to design a
+  note type: the card is the largest thing on screen, with Card, Design,
+  Fields and Code tabs. Design: pick a layout with side-by-side previews,
+  map fields to slots, choose a style from real mini cards. Fields: rows
+  with drag and keyboard reorder, inline rename and a details sheet. Code:
+  a full editor (CodeMirror 6, loaded only when opened) with `{{`
+  completion, lint marks you can click, and Syntax help. A 3-step "New
+  note type" dialog starts from a layout, a copy of an existing note type,
+  Image Occlusion or blank. Changes wait for Save (Save / Discard / Cancel
+  when you leave), and it works on phones and tablets, in Arabic and with
+  a keyboard or screen reader.
+- **Progress screen (PROG2, PROG3):** one Progress page replaces Stats and
+  Daily challenges, with Today and Week tabs (numbers behind each challenge,
+  a "Suggested next" step worked out on your device), Month and All time;
+  old links to Stats, Quests and Streak open it.
+- **Progress screen finished (PROG4):** Month tab (streak, freezes, month
+  grid, monthly milestone, 30-day trends) and All time tab (3M, 1Y, All,
+  coach, charts, deck table, achievements); Game adds Wardrobe and Stable,
+  Scholar adds Transcript. Character and Transcript now open inside
+  Progress, and Character left the sidebar.
+- **Undo after restart (F4, ADR-041):** the undo history is saved in the
+  collection (last 200 steps, 30 days), the Activity page pages through it
+  20 at a time, and a step whose cards or notes changed since is refused
+  with "can't undo: changed since". Tasks, habits and calendar undo stay
+  for the session only.
+- **Postpone with a chosen time (F5, ADR-042):** `b` or the Postpone button
+  offers 1 min, 10 min, 1 hour, Tomorrow, in N days or a custom time, in
+  Study and Browse; the toast says when the card comes back.
 - **Activity log & 8 s undo toasts (F4):** recent undoable actions are logged
   with timestamps in `/activity`, and action toasts stay visible for 8 seconds
   with an inline Undo button.
@@ -40,6 +70,15 @@ up to 0.1.0-beta.3 are Synapse's history.
 
 ### Fixed
 
+- **Remote images are blocked by default (D56, ADR-044):** cards and the
+  editor no longer load images from the internet until you allow them for
+  that deck (banner, Deck options or Settings → Privacy); http images never
+  load, and an imported deck can't allow itself.
+- **Stats ranges count the right days (PROG2):** "7 days", "1 month" and the
+  other ranges counted one day too many; `days = 7` is now the last seven
+  days including today, and the coach's 30-day input matches.
+- **Bury codes match Anki (F14):** manual bury is now queue -3 and sibling
+  bury -2, as in Anki; existing buried cards are converted once.
 - **Anki `.apkg` & media safety (MAINT1):** Anki v18 protobuf import, note type
   and deck-config collision handling, FSRS memory state round-trip, read-only
   package inspection, sandboxed SVG handling, and HTTP Range media playback.

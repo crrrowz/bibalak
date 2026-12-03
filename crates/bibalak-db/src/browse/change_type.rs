@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use bibalak_core::error::{CoreError, CoreResult};
 use bibalak_core::model::{Card, NoteTypeChangeSnapshot};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::notes::{expected_card_ords, insert_new_card, update_note_fields_only};
 use super::{err, split_tags, FIELD_SEP};
 
-fn load_note_cards(tx: &Transaction<'_>, note_id: i64) -> CoreResult<Vec<Card>> {
+fn load_note_cards(tx: &Connection, note_id: i64) -> CoreResult<Vec<Card>> {
     let sql = format!(
         "SELECT {} FROM cards WHERE note_id = ?1 ORDER BY ord, id",
         crate::cards::CARD_SNAPSHOT_COLS
@@ -32,7 +32,7 @@ pub fn change_note_type(
     if note_ids.is_empty() {
         return Ok(vec![]);
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let dst_kind: i64 = tx
         .query_row(
             "SELECT kind FROM notetypes WHERE id = ?1",
@@ -202,7 +202,7 @@ pub fn restore_note_type_changes(
     if snapshots.is_empty() {
         return Ok(());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     for snap in snapshots {
         tx.execute(
             "UPDATE notes SET notetype_id = ?2 WHERE id = ?1",

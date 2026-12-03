@@ -28,31 +28,35 @@ export function StatsFilters({
   range,
   onDeckChange,
   onRangeChange,
+  hideDeckSelect = false,
 }: {
   decks: DeckSummary[];
   deckId: number | null;
   range: StatsRange;
   onDeckChange: (deckId: number | null) => void;
   onRangeChange: (range: StatsRange) => void;
+  hideDeckSelect?: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <Select
-        aria-label={t("stats.allDecks")}
-        containerClassName="w-auto"
-        value={deckId ?? "all"}
-        onChange={(e) => onDeckChange(e.target.value === "all" ? null : Number(e.target.value))}
-      >
-        <option value="all">{t("stats.allDecks")}</option>
-        {decks
-          .filter((d) => !d.is_filtered)
-          .map((d) => (
-            <option key={d.id} value={d.id}>
-              {"  ".repeat(deckDepth(d.name))}
-              {deckLabel(d.name)}
-            </option>
-          ))}
-      </Select>
+      {!hideDeckSelect && (
+        <Select
+          aria-label={t("stats.allDecks")}
+          containerClassName="w-auto"
+          value={deckId ?? "all"}
+          onChange={(e) => onDeckChange(e.target.value === "all" ? null : Number(e.target.value))}
+        >
+          <option value="all">{t("stats.allDecks")}</option>
+          {decks
+            .filter((d) => !d.is_filtered)
+            .map((d) => (
+              <option key={d.id} value={d.id}>
+                {"  ".repeat(deckDepth(d.name))}
+                {deckLabel(d.name)}
+              </option>
+            ))}
+        </Select>
+      )}
 
       <div className="flex items-center gap-1 rounded-md border border-border bg-secondary/50 p-1">
         {RANGE_LABELS.map(({ value, labelKey }) => (

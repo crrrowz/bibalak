@@ -5,14 +5,16 @@ import Color from "@tiptap/extension-color";
 import Highlight from "@tiptap/extension-highlight";
 import Subscript from "@tiptap/extension-subscript";
 import Superscript from "@tiptap/extension-superscript";
+import { mergeAttributes } from "@tiptap/react";
 import Image from "@tiptap/extension-image";
-import { Play, Square, Trash2, X } from "lucide-react";
+import { ImageOff, Play, Square, Trash2, X } from "lucide-react";
 import type { FieldOptions } from "@bibalak/ipc-types";
 import { MediaFieldControls } from "@/components/editor/MediaFieldControls";
 import { insertClozeIntoEditor } from "@/components/editor/useActiveFieldEditor";
 import { errorMessage, ipc, isTauri } from "@/lib/ipc";
 import { platform } from "@/lib/platform";
 import { mediaUrl } from "@/lib/renderCard";
+import { getRemoteImageBlockState } from "@/lib/remoteImages";
 import { t } from "@/lib/i18n";
 import { getCardEffectiveVolume, subscribeCardEffectiveVolume } from "@/stores/sound";
 import { toast } from "@/stores/toast";
@@ -65,7 +67,78 @@ export interface FieldEditorProps {
   showDescription?: boolean;
   /** Optional media field classification (`F11`) to use dedicated media UI & intercept dropped/pasted media. */
   mediaFieldKind?: MediaFieldKind | null;
+  /** Whether the note's deck allows loading remote `https:` images in the live DOM (default false). */
+  allowRemoteImages?: boolean;
 }
+
+type SafeImageStorage = {
+  allowRemoteImages: boolean;
+  refreshers: Set<() => void>;
+};
+
+const SafeImage = Image.extend<Record<string, never>, SafeImageStorage>({
+  addStorage() {
+    return {
+      allowRemoteImages: false,
+      refreshers: new Set<() => void>(),
+    };
+  },
+  addNodeView() {
+    return ({ node, HTMLAttributes }) => {
+      const storage = this.storage;
+      const dom = document.createElement("span");
+      dom.className = "inline-block align-middle";
+      let currentNode = node;
+
+      const renderCurrent = () => {
+        const src = String(currentNode.attrs.src ?? "");
+        const block = getRemoteImageBlockState(src, storage.allowRemoteImages);
+        if (block.blocked) {
+          const placeholder = document.createElement("span");
+          placeholder.setAttribute("contenteditable", "false");
+          placeholder.setAttribute("data-remote-img-blocked", "true");
+          placeholder.setAttribute("data-remote-host", block.host);
+          placeholder.title = t("remoteImages.editorPlaceholderHint", { host: block.host });
+          placeholder.className =
+            "mx-0.5 inline-flex select-none items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 align-middle text-xs text-muted-foreground";
+          const label = document.createElement("span");
+          label.textContent = t("remoteImages.editorPlaceholder", { host: block.host });
+          placeholder.appendChild(label);
+          dom.replaceChildren(placeholder);
+          return;
+        }
+        const img = document.createElement("img");
+        const attrs = mergeAttributes(
+          this.options.HTMLAttributes,
+          HTMLAttributes,
+          currentNode.attrs,
+        );
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== null && v !== undefined && v !== false) {
+            img.setAttribute(k, String(v));
+          }
+        }
+        dom.replaceChildren(img);
+      };
+
+      storage.refreshers.add(renderCurrent);
+      renderCurrent();
+
+      return {
+        dom,
+        update(updatedNode) {
+          if (updatedNode.type !== currentNode.type) return false;
+          currentNode = updatedNode;
+          renderCurrent();
+          return true;
+        },
+        destroy() {
+          storage.refreshers.delete(renderCurrent);
+        },
+      };
+    };
+  },
+});
 
 type RemovedMediaState = { label: string; prevValue: string };
 
@@ -187,6 +260,7 @@ function MediaOnlyFieldSurface({
   onChange,
   options,
   pureKind,
+  allowRemoteImages = false,
   content,
   confirmRemoveKey,
   setConfirmRemoveKey,
@@ -196,9 +270,12 @@ function MediaOnlyFieldSurface({
 }: InternalSurfaceProps & { pureKind: MediaFieldKind }) {
   const tauri = isTauri();
   const { playingSound, toggle, stop } = useSyncedAudioPlayer();
-  const { soundRefs, imageRefs } = content;
+  const { soundRefs, imageRefs, remoteImageRefs } = content;
   const fieldLabel = options?.description?.trim();
-  const hasMedia = pureKind === "image" ? imageRefs.length > 0 : soundRefs.length > 0;
+  const hasMedia =
+    pureKind === "image"
+      ? imageRefs.length > 0 || remoteImageRefs.length > 0
+      : soundRefs.length > 0;
 
   const emptyHint =
     pureKind === "image"
@@ -373,6 +450,68 @@ function MediaOnlyFieldSurface({
           );
         })}
 
+      {pureKind === "image" &&
+        remoteImageRefs.map(({ rawSrc, host, isHttps }) => {
+          const itemKey = `remote-image:${rawSrc}`;
+          const allowed = allowRemoteImages && isHttps;
+          return (
+            <div
+              key={rawSrc}
+              data-remote-image-chip={host}
+              className="overflow-hidden rounded-md border border-border bg-background"
+            >
+              <div className="flex max-h-44 min-h-20 w-full items-center justify-center bg-muted/20 p-1.5">
+                {allowed ? (
+                  <img
+                    src={rawSrc}
+                    alt={host}
+                    className="max-h-40 max-w-full rounded-sm object-contain"
+                  />
+                ) : (
+                  <div
+                    data-remote-img-blocked="true"
+                    data-remote-host={host}
+                    className="flex items-center gap-1.5 px-2 py-3 text-xs text-muted-foreground"
+                  >
+                    <ImageOff className="size-4 shrink-0" aria-hidden="true" />
+                    <span>{t("remoteImages.editorPlaceholder", { host })}</span>
+                  </div>
+                )}
+              </div>
+              <div className="flex min-w-0 items-center gap-2 border-t border-border/60 px-2 py-1 text-xs">
+                <span
+                  dir="ltr"
+                  title={host}
+                  className="min-w-0 flex-1 truncate font-medium text-foreground"
+                >
+                  {host}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void replaceImage(rawSrc)}
+                    aria-label={t("editor.replaceMedia", { name: host })}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {t("editor.replace")}
+                  </button>
+                  <MediaRemoveControl
+                    confirming={confirmRemoveKey === itemKey}
+                    removeLabel={t("editor.removeMedia", { name: host })}
+                    onStartConfirm={() => setConfirmRemoveKey(itemKey)}
+                    onConfirm={() => {
+                      setConfirmRemoveKey(null);
+                      setRemovedMedia({ label: host, prevValue: value });
+                      onChange(removeImageRefFromHtml(value, rawSrc));
+                    }}
+                    onCancel={() => setConfirmRemoveKey(null)}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
       {pureKind !== "image" &&
         soundRefs.map((name) => {
           const itemKey = `sound:${name}`;
@@ -483,6 +622,7 @@ function RichTextFieldEditor({
   options,
   showDescription,
   mediaFieldKind,
+  allowRemoteImages = false,
   content,
   confirmRemoveKey,
   setConfirmRemoveKey,
@@ -491,6 +631,8 @@ function RichTextFieldEditor({
   onUndoRemove,
 }: InternalSurfaceProps) {
   const tauri = isTauri();
+  const allowRemoteRef = useRef(allowRemoteImages);
+  allowRemoteRef.current = allowRemoteImages;
   const dir = options?.direction ?? "auto";
   const font = options?.font?.trim() || undefined;
   const fontSize = options?.size && options.size > 0 ? `${options.size}px` : undefined;
@@ -601,12 +743,16 @@ function RichTextFieldEditor({
       Highlight.configure({ multicolor: true }),
       Subscript,
       Superscript,
-      Image,
+      SafeImage,
       ...editorHtmlExtensions,
       ...editorTableExtensions,
     ],
     content: toDisplayHtml(value, tauri),
     immediatelyRender: false,
+    onBeforeCreate: ({ editor: created }) => {
+      const imgStorage = (created.storage as unknown as { image?: SafeImageStorage }).image;
+      if (imgStorage) imgStorage.allowRemoteImages = allowRemoteRef.current;
+    },
     editorProps: {
       attributes: {
         role: "textbox",
@@ -716,6 +862,14 @@ function RichTextFieldEditor({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const imgStorage = (editor.storage as unknown as { image?: SafeImageStorage }).image;
+    if (!imgStorage) return;
+    imgStorage.allowRemoteImages = allowRemoteImages;
+    imgStorage.refreshers.forEach((refresh) => refresh());
+  }, [editor, allowRemoteImages]);
 
   useEffect(() => {
     return () => {

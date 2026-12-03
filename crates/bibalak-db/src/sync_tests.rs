@@ -39,6 +39,7 @@ fn setup_db() -> (SqliteStorage, i64, i64, i64) {
             usn: 0,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![Notetype {
             id: 1,
@@ -423,7 +424,7 @@ fn test_bury_and_unbury_mark_cards_dirty() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(q, -2);
+    assert_eq!(q, -3);
     assert_eq!(m, t1, "bury_cards must update cards.mod");
     assert_eq!(u, -1, "bury_cards must mark cards dirty with usn = -1");
 
@@ -466,7 +467,7 @@ fn test_bury_and_unbury_mark_cards_dirty() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(q, -3);
+    assert_eq!(q, -2);
     assert_eq!(m, t3, "bury_siblings must update cards.mod");
     assert_eq!(u, -1, "bury_siblings must mark cards dirty with usn = -1");
 
@@ -536,6 +537,7 @@ fn test_import_notes_get_mod_now_and_relinked_deck_marked_dirty() {
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
             Deck {
                 id: child.id,
@@ -546,6 +548,7 @@ fn test_import_notes_get_mod_now_and_relinked_deck_marked_dirty() {
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
         ],
         notetypes: vec![Notetype {
@@ -653,7 +656,7 @@ fn test_delete_notes_writes_card_and_note_graves_without_bumping_schema_mod() {
         .unwrap();
 
     let now_ms = 1_700_000_080_000;
-    delete_notes(&s.lock(), &[note_id], now_ms).unwrap();
+    delete_notes(&mut s.lock(), &[note_id], now_ms).unwrap();
 
     let conn = s.lock();
     // 1. Verify card grave (type 0) was written
@@ -3423,4 +3426,66 @@ fn sync_delta_roundtrips_habit_log_v11_statuses_skipped_and_frozen() {
         super::sync::acknowledge_delta(&conn, 55).unwrap();
     }
     assert!(dev_a.export_delta().unwrap().is_empty());
+}
+
+#[test]
+fn apply_sync_delta_keeps_local_common_when_remote_common_json_is_empty() {
+    let (s, _, _, _) = setup_db();
+    let local_common = r#"{"keepsakeRemoteImages":true}"#;
+    s.set_deck_common(1, local_common, 1_700_000_000_100)
+        .unwrap();
+
+    // Remote delta wins LWW on `mod_ms` but carries an empty `common_json`.
+    let mut delta_empty_common = bibalak_core::sync::SyncDelta::default();
+    delta_empty_common.decks.push(Deck {
+        id: 1,
+        name: "Default".into(),
+        parent_id: None,
+        config_id: 1,
+        mod_ms: 1_700_000_000_500,
+        usn: 1,
+        collapsed: true,
+        is_filtered: false,
+        common_json: String::new(),
+    });
+    s.apply_sync_delta(&delta_empty_common, 2, 1_700_000_000_600)
+        .unwrap();
+
+    {
+        let conn = s.lock();
+        let (collapsed, common): (i64, String) = conn
+            .query_row(
+                "SELECT collapsed, common FROM decks WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(collapsed, 1);
+        assert_eq!(
+            common, local_common,
+            "empty remote common_json must preserve local deck common"
+        );
+    }
+
+    // Non-empty remote common_json updates the local common.
+    let mut delta_with_common = bibalak_core::sync::SyncDelta::default();
+    delta_with_common.decks.push(Deck {
+        id: 1,
+        name: "Default".into(),
+        parent_id: None,
+        config_id: 1,
+        mod_ms: 1_700_000_001_000,
+        usn: 2,
+        collapsed: false,
+        is_filtered: false,
+        common_json: r#"{"keepsakeRemoteImages":false}"#.into(),
+    });
+    s.apply_sync_delta(&delta_with_common, 3, 1_700_000_001_100)
+        .unwrap();
+
+    let conn = s.lock();
+    let common_after: String = conn
+        .query_row("SELECT common FROM decks WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(common_after, r#"{"keepsakeRemoteImages":false}"#);
 }

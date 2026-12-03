@@ -12,8 +12,9 @@ import { formatUndoAction } from "@/lib/undo";
 import { toast } from "@/stores/toast";
 
 /**
- * In-memory undo history screen (newest first, 20 items per page) allowing
- * one-click Undo on the newest action while preserving Undo order.
+ * Paged undo history screen (newest first, 20 items per page) showing persisted
+ * and session-only entries, stale-state refusal, and one-click Undo on the
+ * newest undoable action.
  */
 export function ActivityScreen() {
   const tauri = isTauri();
@@ -27,7 +28,7 @@ export function ActivityScreen() {
   });
 
   const undoMut = useMutation({
-    mutationFn: () => ipc.undo(),
+    mutationFn: (entryId?: number) => ipc.undo(entryId),
     onSuccess: (undone) => {
       if (undone) {
         toast.info(t("study.toast.undone", { action: formatUndoAction(undone) }));
@@ -39,6 +40,7 @@ export function ActivityScreen() {
     },
     onError: (err) => {
       toast.error(errorMessage(err));
+      void queryClient.invalidateQueries({ queryKey: queryKeys.undoHistoryAll });
     },
   });
 
@@ -75,14 +77,21 @@ export function ActivityScreen() {
             >
               {items.map((item, idx) => (
                 <li
-                  key={`${page}-${idx}-${item.created_at_ms}-${item.action.kind}`}
+                  key={`${page}-${item.id}-${idx}-${item.created_at_ms}`}
                   data-testid="activity-row"
                   className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="font-medium text-foreground [overflow-wrap:anywhere]">
-                      {formatUndoAction(item.action)}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium text-foreground [overflow-wrap:anywhere]">
+                        {formatUndoAction(item.action)}
+                      </p>
+                      {item.is_session_only && (
+                        <span className="inline-flex items-center rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                          {t("activity.sessionOnly")}
+                        </span>
+                      )}
+                    </div>
                     <p className="tnum text-xs text-muted-foreground">
                       {formatDate(item.created_at_ms, {
                         month: "short",
@@ -97,11 +106,15 @@ export function ActivityScreen() {
                       variant="outline"
                       size="sm"
                       disabled={undoMut.isPending}
-                      onClick={() => undoMut.mutate()}
+                      onClick={() => undoMut.mutate(item.id)}
                     >
                       <RotateCcw className="size-3.5" aria-hidden="true" />
                       {t("decks.undo")}
                     </Button>
+                  ) : item.status === "stale" ? (
+                    <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                      {t("activity.cantUndoChanged")}
+                    </span>
                   ) : (
                     <span className="text-xs text-muted-foreground">
                       {t("activity.undoNewerFirst")}

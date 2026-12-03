@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Eye, RotateCcw } from "lucide-react";
 import { CardFace } from "@/components/CardFace";
+import { RemoteImagesBanner } from "@/components/RemoteImagesBanner";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { ipc, isTauri } from "@/lib/ipc";
 import { queryKeys } from "@/lib/queryKeys";
+import { hasRemoteHttpsImages } from "@/lib/remoteImages";
+import { useDeckRemoteImages } from "@/lib/useDeckRemoteImages";
 import { useTheme } from "@/stores/theme";
 import { DialogFrame } from "./DialogFrame";
 
@@ -38,6 +41,14 @@ export function CardPreviewDialog({
     queryFn: () => ipc.previewCard(currentId!),
     enabled: open && tauri && currentId !== null,
   });
+  const remotePolicy = useDeckRemoteImages(previewQuery.data?.deck_id);
+  const previewHasRemoteHttps = previewQuery.data
+    ? hasRemoteHttpsImages(previewQuery.data.question) ||
+      hasRemoteHttpsImages(previewQuery.data.answer)
+    : false;
+  const showRemoteBanner = Boolean(
+    previewQuery.data && remotePolicy.needsPrompt && previewHasRemoteHttps,
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -88,12 +99,23 @@ export function CardPreviewDialog({
             {String((previewQuery.error as Error).message)}
           </p>
         ) : previewQuery.data ? (
-          <CardFace
-            html={showBack ? previewQuery.data.answer : previewQuery.data.question}
-            css={previewQuery.data.css}
-            tauri={tauri}
-            night={night}
-          />
+          <>
+            {showRemoteBanner && (
+              <RemoteImagesBanner
+                className="mb-3"
+                disabled={remotePolicy.isPending}
+                onAllow={() => remotePolicy.setDeckChoice(true)}
+                onKeepBlocked={() => remotePolicy.setDeckChoice(false)}
+              />
+            )}
+            <CardFace
+              html={showBack ? previewQuery.data.answer : previewQuery.data.question}
+              css={previewQuery.data.css}
+              tauri={tauri}
+              night={night}
+              allowRemoteImages={remotePolicy.allowRemoteImages}
+            />
+          </>
         ) : null}
       </div>
 

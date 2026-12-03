@@ -284,3 +284,86 @@ describe("ipc saveMedia raw binary transport (A2-09)", () => {
     expect(args).toBeInstanceOf(Uint8Array);
   });
 });
+
+describe("ipc getProgressWindow (PROG2-UI)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("invokes get_progress_window with deckId and tzOffsetMinutes", async () => {
+    const invokeSpy = vi.spyOn(platform, "invoke").mockResolvedValue({} as never);
+    const expectedTz = -new Date().getTimezoneOffset();
+
+    await ipc.getProgressWindow(null);
+    expect(invokeSpy).toHaveBeenLastCalledWith("get_progress_window", {
+      deckId: null,
+      tzOffsetMinutes: expectedTz,
+    });
+
+    await ipc.getProgressWindow(2);
+    expect(invokeSpy).toHaveBeenLastCalledWith("get_progress_window", {
+      deckId: 2,
+      tzOffsetMinutes: expectedTz,
+    });
+  });
+
+  it("returns a ProgressWindowDto from previewMocks", async () => {
+    installPreviewMocks();
+    const win = await ipc.getProgressWindow(null);
+    expect(win.week_days).toHaveLength(7);
+    expect(win.today.reviews).toBe(15);
+    expect(win.week_reviews).toBe(92);
+  });
+});
+
+describe("ipc note-type Simple mode wrappers (NT3)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("invokes list_notetype_layouts and preview_notetype_preset with camelCase args and works in previewMocks", async () => {
+    const invokeSpy = vi.spyOn(platform, "invoke").mockResolvedValue([] as never);
+    const preset = {
+      version: 1,
+      mode: "simple" as const,
+      layout: "basic" as const,
+      slots: { front: "Front", back: "Back" },
+      options: {
+        includeReverse: false,
+        useFurigana: false,
+        showTranscriptOnFront: false,
+        ttsFallback: false,
+        ttsLang: null,
+      },
+      style: {
+        preset: "paper-editorial" as const,
+        font: "default" as const,
+        size: "md" as const,
+        align: "auto" as const,
+        accent: "theme" as const,
+        surface: "theme" as const,
+        divider: "hairline" as const,
+      },
+      compiledDigest: null,
+    };
+
+    await ipc.listNotetypeLayouts();
+    expect(invokeSpy).toHaveBeenLastCalledWith("list_notetype_layouts", undefined);
+
+    await ipc.previewNotetypePreset(1, preset, 0, 101);
+    expect(invokeSpy).toHaveBeenLastCalledWith("preview_notetype_preset", {
+      notetypeId: 1,
+      preset,
+      templateOrd: 0,
+      noteId: 101,
+    });
+
+    vi.restoreAllMocks();
+    installPreviewMocks();
+    const layouts = await ipc.listNotetypeLayouts();
+    expect(layouts).toHaveLength(7);
+    const preview = await ipc.previewNotetypePreset(1, preset, 0, 1);
+    expect(preview.question).toContain("pacemaker");
+    expect(preview.css).toContain(".card");
+  });
+});

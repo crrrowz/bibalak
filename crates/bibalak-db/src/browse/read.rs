@@ -96,8 +96,18 @@ pub fn note_detail(conn: &Connection, note_id: i64) -> CoreResult<Option<NoteDet
         })
         .collect();
 
+    let deck_id: Option<i64> = conn
+        .query_row(
+            "SELECT COALESCE(NULLIF(original_deck_id, 0), deck_id) FROM cards WHERE note_id = ?1 ORDER BY ord, id LIMIT 1",
+            [note_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+
     Ok(Some(NoteDetail {
         note_id,
+        deck_id,
         notetype_name,
         fields,
         tags: split_tags(&tags),

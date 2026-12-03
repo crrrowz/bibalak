@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use bibalak_core::error::{CoreError, CoreResult};
 use bibalak_core::model::{Algorithm, CardRender, Revlog, StudyCard};
 use bibalak_core::scheduling::{CardPhase, CardState, SchedConfig, FSRS6_DEFAULT_WEIGHTS};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 fn parse_limits(config_json: &str) -> (u32, u32) {
     let v: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
@@ -362,7 +362,7 @@ pub fn ensure_collection(conn: &Connection, now_ms: i64) -> CoreResult<i64> {
 
 const DEFAULT_ROLLOVER_HOUR: u8 = 4;
 
-pub fn get_rollover_hour(conn: &Connection) -> CoreResult<u8> {
+fn read_collection_config(conn: &Connection) -> CoreResult<serde_json::Value> {
     let json: String = conn
         .query_row("SELECT config FROM collection WHERE id = 1", [], |r| {
             r.get(0)
@@ -370,7 +370,26 @@ pub fn get_rollover_hour(conn: &Connection) -> CoreResult<u8> {
         .optional()
         .map_err(err)?
         .unwrap_or_else(|| "{}".to_string());
-    let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    Ok(serde_json::from_str(&json).unwrap_or_default())
+}
+
+fn update_collection_config(
+    conn: &Connection,
+    now_ms: i64,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) -> CoreResult<()> {
+    let mut v = read_collection_config(conn)?;
+    mutate(&mut v);
+    conn.execute(
+        "UPDATE collection SET config = ?1, modified = ?2 WHERE id = 1",
+        params![v.to_string(), now_ms],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn get_rollover_hour(conn: &Connection) -> CoreResult<u8> {
+    let v = read_collection_config(conn)?;
     Ok(v["rolloverHour"]
         .as_u64()
         .map(|h| h.min(23) as u8)
@@ -378,51 +397,44 @@ pub fn get_rollover_hour(conn: &Connection) -> CoreResult<u8> {
 }
 
 pub fn set_rollover_hour(conn: &Connection, hour: u8, now_ms: i64) -> CoreResult<()> {
-    let json: String = conn
-        .query_row("SELECT config FROM collection WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(err)?
-        .unwrap_or_else(|| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-    v["rolloverHour"] = serde_json::Value::Number(hour.min(23).into());
-    conn.execute(
-        "UPDATE collection SET config = ?1, modified = ?2 WHERE id = 1",
-        params![v.to_string(), now_ms],
-    )
-    .map_err(err)?;
-    Ok(())
+    update_collection_config(conn, now_ms, |v| {
+        v["rolloverHour"] = serde_json::Value::Number(hour.min(23).into());
+    })
+}
+
+pub fn get_remote_images_policy(
+    conn: &Connection,
+) -> CoreResult<bibalak_core::ipc::RemoteImagesPolicy> {
+    let v = read_collection_config(conn)?;
+    Ok(match v["remoteImagesPolicy"].as_str() {
+        Some("always_block") => bibalak_core::ipc::RemoteImagesPolicy::AlwaysBlock,
+        _ => bibalak_core::ipc::RemoteImagesPolicy::Ask,
+    })
+}
+
+pub fn set_remote_images_policy(
+    conn: &Connection,
+    policy: bibalak_core::ipc::RemoteImagesPolicy,
+    now_ms: i64,
+) -> CoreResult<()> {
+    let val = match policy {
+        bibalak_core::ipc::RemoteImagesPolicy::Ask => "ask",
+        bibalak_core::ipc::RemoteImagesPolicy::AlwaysBlock => "always_block",
+    };
+    update_collection_config(conn, now_ms, |v| {
+        v["remoteImagesPolicy"] = serde_json::Value::String(val.to_string());
+    })
 }
 
 pub fn get_last_unbury_day(conn: &Connection) -> CoreResult<Option<i32>> {
-    let json: String = conn
-        .query_row("SELECT config FROM collection WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(err)?
-        .unwrap_or_else(|| "{}".to_string());
-    let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let v = read_collection_config(conn)?;
     Ok(v["lastUnburyDay"].as_i64().map(|d| d as i32))
 }
 
 pub fn set_last_unbury_day(conn: &Connection, day: i32, now_ms: i64) -> CoreResult<()> {
-    let json: String = conn
-        .query_row("SELECT config FROM collection WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(err)?
-        .unwrap_or_else(|| "{}".to_string());
-    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-    v["lastUnburyDay"] = serde_json::Value::Number(day.into());
-    conn.execute(
-        "UPDATE collection SET config = ?1, modified = ?2 WHERE id = 1",
-        params![v.to_string(), now_ms],
-    )
-    .map_err(err)?;
-    Ok(())
+    update_collection_config(conn, now_ms, |v| {
+        v["lastUnburyDay"] = serde_json::Value::Number(day.into());
+    })
 }
 
 /// New-card order jitter. New cards carry their import position in `due` — for a
@@ -471,6 +483,7 @@ pub fn study_queue(
             "SELECT id FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3)
              AND type IN (1, 3)
              AND (?4 != 0 OR (queue = 3 AND due <= ?3) OR (queue != 3 AND due <= ?2))
+             AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?2)
              ORDER BY CASE WHEN queue = 3 THEN 0 ELSE due END, due",
         )
         .map_err(err)?;
@@ -500,13 +513,14 @@ pub fn study_queue(
                 "SELECT id FROM (
                      SELECT id, ROW_NUMBER() OVER (ORDER BY due) AS rank
                      FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3) AND type = 0
+                     AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?5)
                      ORDER BY due LIMIT ?4
                  ) ORDER BY rank + ((RANDOM() & 2147483647) % ?3), id LIMIT ?2",
             )
             .map_err(err)?;
         new = stmt
             .query_map(
-                params![deck_id, new_limit, NEW_ORDER_JITTER, inner_cap],
+                params![deck_id, new_limit, NEW_ORDER_JITTER, inner_cap, now_ms],
                 |r| r.get(0),
             )
             .map_err(err)?
@@ -520,12 +534,14 @@ pub fn study_queue(
         let mut stmt = conn
             .prepare(
                 "SELECT id FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3)
-                 AND type = 2 AND (?4 != 0 OR due <= ?2) ORDER BY RANDOM() LIMIT ?3",
+                 AND type = 2 AND (?4 != 0 OR due <= ?2)
+                 AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?5)
+                 ORDER BY RANDOM() LIMIT ?3",
             )
             .map_err(err)?;
         review = stmt
             .query_map(
-                params![deck_id, today, review_limit, i64::from(is_filtered)],
+                params![deck_id, today, review_limit, i64::from(is_filtered), now_ms],
                 |r| r.get(0),
             )
             .map_err(err)?
@@ -541,7 +557,9 @@ pub fn study_queue(
     let mut stmt = conn
         .prepare(
             "SELECT id FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3)
-             AND type IN (1, 3) AND queue != 3 AND due > ?2 AND due <= ?3 AND due < ?4 ORDER BY due",
+             AND type IN (1, 3) AND queue != 3 AND due > ?2 AND due <= ?3 AND due < ?4
+             AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?2)
+             ORDER BY due",
         )
         .map_err(err)?;
     let learning_ahead: Vec<i64> = stmt
@@ -565,7 +583,7 @@ pub fn count_due_by_type(
     conn: &Connection,
     deck_id: i64,
     today: i32,
-    _now_ms: i64,
+    now_ms: i64,
     today_end_ms: i64,
     new_limit: u32,
     review_limit: u32,
@@ -584,24 +602,27 @@ pub fn count_due_by_type(
         .query_row(
             "SELECT COUNT(*) FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3)
              AND type IN (1, 3)
-             AND (?4 != 0 OR (queue = 3 AND due <= ?2) OR (queue != 3 AND due < ?3))",
-            params![deck_id, today, today_end_ms, filt],
+             AND (?4 != 0 OR (queue = 3 AND due <= ?2) OR (queue != 3 AND due < ?3))
+             AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?5)",
+            params![deck_id, today, today_end_ms, filt, now_ms],
             |r| r.get(0),
         )
         .map_err(err)?;
     let new_total: u32 = conn
         .query_row(
             "SELECT COUNT(*) FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3)
-             AND type = 0",
-            [deck_id],
+             AND type = 0
+             AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?2)",
+            params![deck_id, now_ms],
             |r| r.get(0),
         )
         .map_err(err)?;
     let review_total: u32 = conn
         .query_row(
             "SELECT COUNT(*) FROM cards WHERE deck_id = ?1 AND queue NOT IN (-1,-2,-3)
-             AND type = 2 AND (?3 != 0 OR due <= ?2)",
-            params![deck_id, today, filt],
+             AND type = 2 AND (?3 != 0 OR due <= ?2)
+             AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = cards.id AND cs.until_ms > ?4)",
+            params![deck_id, today, filt, now_ms],
             |r| r.get(0),
         )
         .map_err(err)?;
@@ -639,7 +660,6 @@ pub fn deck_due_counts(
     now_ms: i64,
     today_end_ms: i64,
 ) -> CoreResult<HashMap<i64, (u32, u32, u32)>> {
-    let _ = now_ms; // kept for API symmetry; learning gate now uses today_end_ms
     let mut stmt = conn
         .prepare(
             "SELECT c.deck_id,
@@ -649,12 +669,13 @@ pub fn deck_due_counts(
              FROM cards c
              JOIN decks d ON d.id = c.deck_id
              WHERE c.queue NOT IN (-1, -2, -3)
+               AND NOT EXISTS (SELECT 1 FROM card_snooze cs WHERE cs.card_id = c.id AND cs.until_ms > ?3)
              GROUP BY c.deck_id",
         )
         .map_err(err)?;
     let mut map = HashMap::new();
     let rows = stmt
-        .query_map(params![today, today_end_ms], |r| {
+        .query_map(params![today, today_end_ms, now_ms], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, u32>(1)?,
@@ -878,7 +899,7 @@ pub fn study_card(conn: &Connection, card_id: i64) -> CoreResult<Option<StudyCar
 }
 
 pub fn apply_answer(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     card_id: i64,
     next: &CardState,
     due: i64,
@@ -889,7 +910,7 @@ pub fn apply_answer(
 }
 
 pub fn apply_answer_returning_id(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     card_id: i64,
     next: &CardState,
     due: i64,
@@ -938,6 +959,8 @@ pub fn apply_answer_returning_id(
         ],
     )
     .map_err(err)?;
+    tx.execute("DELETE FROM card_snooze WHERE card_id = ?1", [card_id])
+        .map_err(err)?;
     tx.execute(
         "INSERT INTO revlog
          (id, card_id, usn, ease, interval, last_interval, ease_factor, taken_ms, review_kind)
@@ -1012,7 +1035,7 @@ pub fn undo_answer(
     reward_source_key: Option<&str>,
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let (card_type, queue) = phase_to_type_queue(prev.phase);
     tx.execute(
         r#"UPDATE cards SET
@@ -1049,7 +1072,7 @@ pub fn undo_answer(
         tx.execute(
             r#"UPDATE cards
                SET queue = CASE WHEN type = 3 THEN 1 ELSE type END, "mod" = ?2, usn = -1
-               WHERE id IN (SELECT value FROM json_each(?1)) AND queue = -3"#,
+               WHERE id IN (SELECT value FROM json_each(?1)) AND queue = -2"#,
             params![json, now_ms],
         )
         .map_err(err)?;
@@ -1517,6 +1540,376 @@ pub fn progress_by_deck(
     ))
 }
 
+/// Today's breakdown plus the current ISO week (`Mon..Sun`, 7 points), optionally filtered to `deck_ids`.
+pub fn progress_window(
+    conn: &Connection,
+    user_id: &str,
+    deck_ids: Option<&[i64]>,
+    tz_offset_minutes: i32,
+    rollover_hour: u8,
+    now_ms: i64,
+    created_ms: i64,
+) -> CoreResult<bibalak_core::progress::ProgressWindowDto> {
+    use std::collections::HashSet;
+
+    use bibalak_core::ipc::epoch_days_to_date_string;
+    use bibalak_core::motivation::iso_week_bounds;
+    use bibalak_core::progress::{
+        created_epoch_day, day_index_for_ms, habit_source_key, parse_ledger_source_key, percentage,
+        ParsedSourceKey, ProgressWindowDto, TodayBreakdownDto, WeekDayPointDto, MS_PER_DAY,
+    };
+
+    let created_day = created_epoch_day(created_ms, tz_offset_minutes, rollover_hour);
+    let now_day = created_epoch_day(now_ms, tz_offset_minutes, rollover_hour);
+    let today = i32::try_from(now_day - created_day)
+        .map_err(|_| CoreError::Invalid("today day_index out of i32 range".into()))?;
+    let tz_off_ms = i64::from(tz_offset_minutes) * 60_000;
+    let rollover_ms = i64::from(rollover_hour) * 3_600_000;
+    let day_zero_start_ms = created_day * MS_PER_DAY + rollover_ms - tz_off_ms;
+
+    let (_week_index, week_start_day, week_end_day) = iso_week_bounds(today, created_day);
+    let week_start_ms = day_zero_start_ms + i64::from(week_start_day) * MS_PER_DAY;
+    let week_end_ms = day_zero_start_ms + i64::from(week_end_day + 1) * MS_PER_DAY;
+
+    let slot_for = |d: i32| usize::try_from(d - week_start_day).ok().filter(|&i| i < 7);
+
+    let mut week_days: Vec<WeekDayPointDto> = (week_start_day..=week_end_day)
+        .map(|d| WeekDayPointDto {
+            day_index: d,
+            date: epoch_days_to_date_string(created_day + i64::from(d)),
+            reviews: 0,
+            passed_reviews: 0,
+            time_ms: 0,
+            new_cards_learned: 0,
+            tasks_completed: 0,
+            habits_completed: 0,
+            xp: 0,
+        })
+        .collect();
+
+    let matching_cards: Option<HashSet<i64>> = if let Some(ids) = deck_ids {
+        let deck_set: HashSet<i64> = ids.iter().copied().collect();
+        let mut set = HashSet::new();
+        let mut stmt = conn
+            .prepare("SELECT id, deck_id, original_deck_id FROM cards")
+            .map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let cid: i64 = r.get(0).map_err(err)?;
+            let did: i64 = r.get(1).map_err(err)?;
+            let orig_did: i64 = r.get(2).map_err(err)?;
+            let home_did = if orig_did > 0 { orig_did } else { did };
+            if deck_set.contains(&did) || deck_set.contains(&home_did) {
+                set.insert(cid);
+            }
+        }
+        Some(set)
+    } else {
+        None
+    };
+
+    let mut today_answer_buttons = [0_u32; 4];
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, card_id, ease, taken_ms, review_kind
+                 FROM revlog
+                 WHERE id >= ?1 AND id < ?2
+                 ORDER BY id",
+            )
+            .map_err(err)?;
+        let mut rows = stmt
+            .query(params![week_start_ms, week_end_ms])
+            .map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let id: i64 = r.get(0).map_err(err)?;
+            let card_id: i64 = r.get(1).map_err(err)?;
+            let ease: i64 = r.get(2).map_err(err)?;
+            let taken_ms: i64 = r.get(3).map_err(err)?;
+            let review_kind: i64 = r.get(4).map_err(err)?;
+            if !(0..=3).contains(&review_kind) {
+                continue;
+            }
+            if matching_cards
+                .as_ref()
+                .is_some_and(|cards| !cards.contains(&card_id))
+            {
+                continue;
+            }
+            let day_idx =
+                day_index_for_ms(id, tz_offset_minutes, rollover_hour, created_day) as i32;
+            if let Some(slot) = slot_for(day_idx) {
+                week_days[slot].reviews += 1;
+                if ease > 1 {
+                    week_days[slot].passed_reviews += 1;
+                }
+                week_days[slot].time_ms = week_days[slot].time_ms.saturating_add(taken_ms.max(0));
+            }
+            if day_idx == today && (1..=4).contains(&ease) {
+                today_answer_buttons[(ease - 1) as usize] += 1;
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT r.id, r.card_id,
+                        COALESCE(
+                            (SELECT MAX(f.id) FROM revlog f
+                             WHERE f.card_id = r.card_id AND f.review_kind = 4 AND f.id <= r.id),
+                            -1
+                        ) AS reset_id
+                 FROM revlog r
+                 WHERE r.id >= ?1 AND r.id < ?2 AND r.review_kind = 0
+                 ORDER BY r.id",
+            )
+            .map_err(err)?;
+        let mut prev_stmt = conn
+            .prepare_cached(
+                "SELECT 1 FROM revlog
+                 WHERE card_id = ?1 AND review_kind != 4 AND id < ?2 AND id > ?3
+                 LIMIT 1",
+            )
+            .map_err(err)?;
+        let mut rows = stmt
+            .query(params![week_start_ms, week_end_ms])
+            .map_err(err)?;
+        let mut seen_new = HashSet::new();
+        while let Some(r) = rows.next().map_err(err)? {
+            let r_id: i64 = r.get(0).map_err(err)?;
+            let card_id: i64 = r.get(1).map_err(err)?;
+            let reset_id: i64 = r.get(2).map_err(err)?;
+            if matching_cards
+                .as_ref()
+                .is_some_and(|cards| !cards.contains(&card_id))
+            {
+                continue;
+            }
+            if !seen_new.insert((card_id, reset_id)) {
+                continue;
+            }
+            let day_idx =
+                day_index_for_ms(r_id, tz_offset_minutes, rollover_hour, created_day) as i32;
+            let day_start_ms = day_zero_start_ms + i64::from(day_idx) * MS_PER_DAY;
+            let has_prev = prev_stmt
+                .query_row(params![card_id, day_start_ms, reset_id], |_| Ok(()))
+                .optional()
+                .map_err(err)?
+                .is_some();
+            if !has_prev {
+                if let Some(slot) = slot_for(day_idx) {
+                    week_days[slot].new_cards_learned += 1;
+                }
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT completed_day, COUNT(*)
+                 FROM tasks
+                 WHERE user_id = ?1 AND deleted_at IS NULL AND completed_at IS NOT NULL
+                   AND completed_day BETWEEN ?2 AND ?3
+                 GROUP BY completed_day",
+            )
+            .map_err(err)?;
+        let mut rows = stmt
+            .query(params![user_id, week_start_day, week_end_day])
+            .map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let day_idx: i32 = r.get(0).map_err(err)?;
+            let count: i64 = r.get(1).map_err(err)?;
+            if let Some(slot) = slot_for(day_idx) {
+                week_days[slot].tasks_completed = count.max(0) as u32;
+            }
+        }
+    }
+
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT day_index, COUNT(*)
+                 FROM habit_logs
+                 WHERE user_id = ?1 AND deleted_at IS NULL AND completed = 1 AND status = 'logged'
+                   AND day_index BETWEEN ?2 AND ?3
+                 GROUP BY day_index",
+            )
+            .map_err(err)?;
+        let mut rows = stmt
+            .query(params![user_id, week_start_day, week_end_day])
+            .map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let day_idx: i32 = r.get(0).map_err(err)?;
+            let count: i64 = r.get(1).map_err(err)?;
+            if let Some(slot) = slot_for(day_idx) {
+                week_days[slot].habits_completed = count.max(0) as u32;
+            }
+        }
+    }
+
+    let mut xp_reviews = 0_u64;
+    let mut xp_tasks = 0_u64;
+    let mut xp_habits = 0_u64;
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT source_key, xp, created_at
+                 FROM progress_ledger
+                 WHERE user_id = ?1 AND deleted_at IS NULL AND created_at >= ?2 AND created_at < ?3",
+            )
+            .map_err(err)?;
+        let mut rows = stmt
+            .query(params![user_id, week_start_ms, week_end_ms])
+            .map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let key: String = r.get(0).map_err(err)?;
+            let row_xp: i64 = r.get(1).map_err(err)?;
+            let created_at: i64 = r.get(2).map_err(err)?;
+            let xp_val = row_xp.max(0) as u64;
+            let created_day_idx =
+                day_index_for_ms(created_at, tz_offset_minutes, rollover_hour, created_day) as i32;
+            match parse_ledger_source_key(&key) {
+                Some(ParsedSourceKey::CardReview { card_id, .. }) => {
+                    if matching_cards
+                        .as_ref()
+                        .is_some_and(|cards| !cards.contains(&card_id))
+                    {
+                        continue;
+                    }
+                    if let Some(slot) = slot_for(created_day_idx) {
+                        week_days[slot].xp = week_days[slot].xp.saturating_add(xp_val);
+                    }
+                    if created_day_idx == today {
+                        xp_reviews = xp_reviews.saturating_add(xp_val);
+                    }
+                }
+                Some(ParsedSourceKey::TaskDone { .. }) => {
+                    if let Some(slot) = slot_for(created_day_idx) {
+                        week_days[slot].xp = week_days[slot].xp.saturating_add(xp_val);
+                    }
+                    if created_day_idx == today {
+                        xp_tasks = xp_tasks.saturating_add(xp_val);
+                    }
+                }
+                Some(ParsedSourceKey::HabitLog { day_index, .. }) => {
+                    if let Some(slot) = slot_for(day_index) {
+                        week_days[slot].xp = week_days[slot].xp.saturating_add(xp_val);
+                        if day_index == today {
+                            xp_habits = xp_habits.saturating_add(xp_val);
+                        }
+                    }
+                }
+                Some(ParsedSourceKey::QuestDaily { .. })
+                | Some(ParsedSourceKey::QuestWeekly { .. })
+                | Some(ParsedSourceKey::ComebackBonus { .. })
+                | Some(ParsedSourceKey::MonthlyBadge { .. }) => {
+                    if let Some(slot) = slot_for(created_day_idx) {
+                        week_days[slot].xp = week_days[slot].xp.saturating_add(xp_val);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    {
+        let mut h_stmt = conn
+            .prepare_cached(
+                "SELECT habit_id, day_index
+                 FROM habit_logs
+                 WHERE user_id = ?1 AND day_index BETWEEN ?2 AND ?3 AND deleted_at IS NULL AND completed = 1",
+            )
+            .map_err(err)?;
+        let mut h_rows = h_stmt
+            .query(params![user_id, week_start_day, week_end_day])
+            .map_err(err)?;
+        let mut l_stmt = conn
+            .prepare_cached(
+                "SELECT xp, created_at
+                 FROM progress_ledger
+                 WHERE user_id = ?1 AND source_key = ?2 AND deleted_at IS NULL",
+            )
+            .map_err(err)?;
+        while let Some(hr) = h_rows.next().map_err(err)? {
+            let habit_id: String = hr.get(0).map_err(err)?;
+            let day_idx: i32 = hr.get(1).map_err(err)?;
+            let key = habit_source_key(&habit_id, day_idx);
+            if let Some((row_xp, created_at)) = l_stmt
+                .query_row(params![user_id, key], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })
+                .optional()
+                .map_err(err)?
+            {
+                if created_at < week_start_ms || created_at >= week_end_ms {
+                    let xp_val = row_xp.max(0) as u64;
+                    if let Some(slot) = slot_for(day_idx) {
+                        week_days[slot].xp = week_days[slot].xp.saturating_add(xp_val);
+                    }
+                    if day_idx == today {
+                        xp_habits = xp_habits.saturating_add(xp_val);
+                    }
+                }
+            }
+        }
+    }
+
+    let week_active_days = if deck_ids.is_none() {
+        let active_days = crate::game::active_ledger_days(
+            conn,
+            user_id,
+            tz_offset_minutes,
+            rollover_hour,
+            created_ms,
+        )?;
+        (week_start_day..=week_end_day)
+            .filter(|d| active_days.contains(d))
+            .count() as u32
+    } else {
+        week_days.iter().filter(|d| d.reviews > 0).count() as u32
+    };
+
+    let today_slot = slot_for(today)
+        .map(|idx| &week_days[idx])
+        .ok_or_else(|| CoreError::Invalid("today outside computed ISO week".into()))?;
+    let today_dto = TodayBreakdownDto {
+        day_index: today,
+        date: today_slot.date.clone(),
+        reviews: today_slot.reviews,
+        passed_reviews: today_slot.passed_reviews,
+        accuracy_pct: (today_slot.reviews > 0)
+            .then(|| percentage(today_slot.passed_reviews, today_slot.reviews)),
+        time_ms: today_slot.time_ms,
+        new_cards_learned: today_slot.new_cards_learned,
+        tasks_completed: today_slot.tasks_completed,
+        habits_completed: today_slot.habits_completed,
+        xp_reviews,
+        xp_tasks,
+        xp_habits,
+        answer_buttons: today_answer_buttons,
+    };
+
+    let week_reviews: u32 = week_days.iter().map(|d| d.reviews).sum();
+    let week_passed: u32 = week_days.iter().map(|d| d.passed_reviews).sum();
+    let week_accuracy_pct = (week_reviews > 0).then(|| percentage(week_passed, week_reviews));
+    let week_time_ms: i64 = week_days.iter().map(|d| d.time_ms).sum();
+    let week_new_cards: u32 = week_days.iter().map(|d| d.new_cards_learned).sum();
+
+    Ok(ProgressWindowDto {
+        today: today_dto,
+        week_start_day,
+        week_end_day,
+        week_days,
+        week_reviews,
+        week_accuracy_pct,
+        week_time_ms,
+        week_new_cards,
+        week_active_days,
+    })
+}
+
 struct CardRow {
     deck_id: i64,
     ord: i64,
@@ -1558,6 +1951,7 @@ mod tests {
                 usn: -1,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             }],
             notetypes: vec![Notetype {
                 id: 10,
@@ -2077,12 +2471,12 @@ mod tests {
             .unwrap();
         assert_eq!(buried, vec![2]);
 
-        // Sibling card 2 is buried (queue = -3)
+        // Sibling card 2 is buried (queue = -2)
         let q2: i64 = storage
             .lock()
             .query_row("SELECT queue FROM cards WHERE id = 2", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(q2, -3);
+        assert_eq!(q2, -2);
 
         // Revlog exists
         let revlog_count: i64 = storage
@@ -3263,5 +3657,58 @@ mod tests {
             .query_row("SELECT type FROM cards WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(card_type, 0);
+    }
+
+    #[test]
+    fn prog2_progress_window_splits_xp_by_source_and_ignores_soft_deleted_ledger_rows() {
+        let now_ms: i64 = 1_795_428_000_000; // 2026-11-23 10:00 UTC (Monday)
+        let storage = SqliteStorage::open_in_memory().unwrap();
+        storage.ensure_collection(now_ms).unwrap();
+
+        let conn = storage.lock();
+        let uid = bibalak_core::progress::NIL_USER_ID;
+        let rows = [
+            (
+                bibalak_core::progress::review_source_key(101, 0),
+                4_i64,
+                now_ms + 1_000,
+                None,
+            ),
+            (
+                bibalak_core::progress::task_source_key("00000000-0000-4000-8000-000000000001"),
+                10_i64,
+                now_ms + 2_000,
+                None,
+            ),
+            (
+                bibalak_core::progress::habit_source_key("00000000-0000-4000-8000-000000000002", 0),
+                10_i64,
+                now_ms + 3_000,
+                None,
+            ),
+            // Soft-deleted review row must be ignored!
+            (
+                bibalak_core::progress::review_source_key(102, 0),
+                99_i64,
+                now_ms + 4_000,
+                Some(now_ms + 5_000),
+            ),
+        ];
+        for (skey, xp, created_at, deleted_at) in rows {
+            let lid = bibalak_core::progress::ledger_id(uid, &skey);
+            conn.execute(
+                "INSERT INTO progress_ledger
+                 (id, user_id, source_key, xp, gold_cents, created_at, updated_at, deleted_at, usn)
+                 VALUES (?1, ?2, ?3, ?4, 25, ?5, ?5, ?6, -1)",
+                params![lid, uid, skey, xp, created_at, deleted_at],
+            )
+            .unwrap();
+        }
+
+        let win = super::progress_window(&conn, uid, None, 0, 4, now_ms + 10_000, now_ms).unwrap();
+        assert_eq!(win.today.xp_reviews, 4);
+        assert_eq!(win.today.xp_tasks, 10);
+        assert_eq!(win.today.xp_habits, 10);
+        assert_eq!(win.week_days[0].xp, 24);
     }
 }

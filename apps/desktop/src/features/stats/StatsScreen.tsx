@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, ipc, isTauri } from "@/lib/ipc";
 import { queryKeys } from "@/lib/queryKeys";
-import { listItem, staggerList } from "@/lib/motion";
+import { listItem, staggerList, useReducedMotion } from "@/lib/motion";
 import { AnswerButtonsChart } from "@/components/stats/AnswerButtonsChart";
 import { DeckTable } from "@/components/stats/DeckTable";
 import { ForecastChart } from "@/components/stats/ForecastChart";
@@ -30,22 +30,89 @@ import { StatCards } from "@/components/stats/StatCards";
 import { YearHeatmap } from "@/components/stats/YearHeatmap";
 import { computeStreaks } from "@/components/stats/heatmapUtils";
 import { ProgressPanel } from "@/features/progress/ProgressPanel";
+import type { ProgressHorizon, ProgressTab } from "@/features/progress/progressSearch";
 import { t } from "@/lib/i18n";
 
 export function StatsScreen() {
-  const tauri = isTauri();
   const search = useSearch({ from: "/stats" });
   const navigate = useNavigate({ from: "/stats" });
 
   const deckId = search.deck ?? null;
   const range: StatsRange = search.range ?? "all";
-  const days = RANGE_DAYS[range];
 
   const setDeckId = (id: number | null) => {
     void navigate({ search: (prev) => ({ ...prev, deck: id ?? undefined }) });
   };
   const setRange = (r: StatsRange) => {
     void navigate({ search: (prev) => ({ ...prev, range: r === "all" ? undefined : r }) });
+  };
+  const drill = (query: string) => {
+    void navigate({
+      to: "/browse",
+      search: {
+        q: query,
+        from: "stats",
+        backDeck: deckId ?? undefined,
+        backRange: range === "all" ? undefined : range,
+      },
+    });
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <ScreenHeader title={t("stats.title")} description={t("stats.description")} />
+      <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
+        <StatsBody
+          deckId={deckId}
+          range={range}
+          onDeckChange={setDeckId}
+          onRangeChange={setRange}
+          onDrill={drill}
+        />
+      </div>
+    </div>
+  );
+}
+
+export interface StatsBodyProps {
+  embedded?: boolean;
+  deckId: number | null;
+  range?: StatsRange;
+  horizon?: ProgressHorizon;
+  onDeckChange: (deckId: number | null) => void;
+  onRangeChange?: (range: StatsRange) => void;
+  onHorizonChange?: (horizon: ProgressHorizon) => void;
+  onSwitchTab?: (tab: ProgressTab) => void;
+  onDrill: (query: string) => void;
+}
+
+export function StatsBody({
+  embedded = false,
+  deckId,
+  range: rangeProp,
+  horizon,
+  onDeckChange,
+  onRangeChange,
+  onHorizonChange,
+  onSwitchTab,
+  onDrill,
+}: StatsBodyProps) {
+  const tauri = isTauri();
+  const range: StatsRange = rangeProp ?? horizon ?? "all";
+  const days = RANGE_DAYS[range];
+
+  const handleRangeChange = (next: StatsRange) => {
+    if (onRangeChange) {
+      onRangeChange(next);
+      return;
+    }
+    if (next === "7d") {
+      onSwitchTab?.("week");
+    } else if (next === "1m") {
+      onSwitchTab?.("month");
+    } else {
+      onHorizonChange?.(next);
+    }
   };
 
   const decksQuery = useQuery({
@@ -80,17 +147,7 @@ export function StatsScreen() {
   const fsrsConfigLoaded =
     decksQuery.isSuccess && (scopedDecks.length === 0 || fsrsDecksQuery.isSuccess);
 
-  const drill = (query: string) => {
-    void navigate({
-      to: "/browse",
-      search: {
-        q: query,
-        from: "stats",
-        backDeck: deckId ?? undefined,
-        backRange: range === "all" ? undefined : range,
-      },
-    });
-  };
+  const drill = onDrill;
   const statsQuery = useQuery({
     queryKey: queryKeys.stats(deckId, days),
     queryFn: () => ipc.getStats(deckId, days),
@@ -135,74 +192,70 @@ export function StatsScreen() {
   }, [deckId]);
 
   return (
-    <div className="flex h-full flex-col">
-      <ScreenHeader title={t("stats.title")} description={t("stats.description")} />
-      <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
-        {!tauri ? (
-          <EmptyState
-            icon={BarChart3}
-            title={t("decks.noTauri.title")}
-            description={t("stats.noTauri.description")}
+    <>
+      {!tauri ? (
+        <EmptyState
+          icon={BarChart3}
+          title={t("decks.noTauri.title")}
+          description={t("stats.noTauri.description")}
+        />
+      ) : (
+        <div className="mx-auto max-w-5xl space-y-6">
+          <StatsFilters
+            decks={decksQuery.data ?? []}
+            deckId={deckId}
+            range={range}
+            onDeckChange={onDeckChange}
+            onRangeChange={handleRangeChange}
+            hideDeckSelect={embedded}
           />
-        ) : (
-          <div className="mx-auto max-w-5xl space-y-6">
-            <StatsFilters
-              decks={decksQuery.data ?? []}
-              deckId={deckId}
-              range={range}
-              onDeckChange={setDeckId}
-              onRangeChange={setRange}
-            />
-            <ProgressPanel variant="section" />
-            {statsQuery.isError ? (
-              <div className="rounded-xl border border-destructive/20 bg-destructive/5 py-12">
-                <EmptyState
-                  icon={AlertCircle}
-                  title={t("stats.error.title")}
-                  description={t("stats.error.description")}
-                  detail={
-                    errorMessage(statsQuery.error).trim()
-                      ? t("stats.error.reason", {
-                          reason: errorMessage(statsQuery.error).trim(),
-                        })
-                      : undefined
-                  }
-                  action={
-                    <Button variant="outline" size="sm" onClick={() => statsQuery.refetch()}>
-                      <RefreshCw className="me-2 size-3.5" />
-                      {t("common.retry")}
-                    </Button>
-                  }
-                />
-              </div>
-            ) : statsQuery.data ? (
-              <Dashboard
-                stats={statsQuery.data}
-                filteredDeckIds={
-                  decksQuery.data?.filter((d) => d.is_filtered).map((d) => d.id) ?? []
+          {!embedded && <ProgressPanel variant="section" />}
+          {statsQuery.isError ? (
+            <div className="rounded-xl border border-destructive/20 bg-destructive/5 py-12">
+              <EmptyState
+                icon={AlertCircle}
+                title={t("stats.error.title")}
+                description={t("stats.error.description")}
+                detail={
+                  errorMessage(statsQuery.error).trim()
+                    ? t("stats.error.reason", {
+                        reason: errorMessage(statsQuery.error).trim(),
+                      })
+                    : undefined
                 }
-                onSelectDeck={setDeckId}
-                onDrill={drill}
-                deckName={deckName}
-                fsrsDeckNames={fsrsDeckNames}
-                fsrsConfigLoaded={fsrsConfigLoaded}
-                rangeDays={days}
-                onAskCoach={handleAskCoach}
-                isCoachLoading={isCoachLoading}
-                coachReport={coachReport}
-                onClearCoachReport={() => setCoachReport(null)}
-                motivationStreak={deckId === null ? (motivationQuery.data ?? null) : null}
+                action={
+                  <Button variant="outline" size="sm" onClick={() => statsQuery.refetch()}>
+                    <RefreshCw className="me-2 size-3.5" />
+                    {t("common.retry")}
+                  </Button>
+                }
               />
-            ) : (
-              <div className="space-y-6">
-                <PanelSkeleton height={88} />
-                <PanelSkeleton height={140} />
-                <PanelSkeleton height={220} />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+            </div>
+          ) : statsQuery.data ? (
+            <Dashboard
+              stats={statsQuery.data}
+              filteredDeckIds={decksQuery.data?.filter((d) => d.is_filtered).map((d) => d.id) ?? []}
+              onSelectDeck={onDeckChange}
+              onDrill={drill}
+              deckName={deckName}
+              fsrsDeckNames={fsrsDeckNames}
+              fsrsConfigLoaded={fsrsConfigLoaded}
+              rangeDays={days}
+              onAskCoach={handleAskCoach}
+              isCoachLoading={isCoachLoading}
+              coachReport={coachReport}
+              onClearCoachReport={() => setCoachReport(null)}
+              motivationStreak={deckId === null ? (motivationQuery.data ?? null) : null}
+            />
+          ) : (
+            <div className="space-y-6">
+              <PanelSkeleton height={88} />
+              <PanelSkeleton height={140} />
+              <PanelSkeleton height={220} />
+            </div>
+          )}
+        </div>
+      )}
 
       <CoachConsentDialog
         open={isCoachDialogOpen}
@@ -211,7 +264,7 @@ export function StatsScreen() {
         onSuccess={(report) => setCoachReport(report)}
         onClose={() => setIsCoachDialogOpen(false)}
       />
-    </div>
+    </>
   );
 }
 
@@ -244,18 +297,26 @@ function Dashboard({
   onClearCoachReport: () => void;
   motivationStreak: MotivationStateDto | null;
 }) {
+  const reducedMotion = Boolean(useReducedMotion());
   const today = stats.today;
   const streaks = useMemo(() => computeStreaks(stats.reviews, today), [stats.reviews, today]);
   const currentStreak = motivationStreak ? motivationStreak.current_streak : streaks.current;
   const longestStreak = motivationStreak ? motivationStreak.best_streak : streaks.longest;
+  const containerVariants = reducedMotion ? undefined : staggerList;
+  const itemVariants = reducedMotion ? undefined : listItem;
 
   return (
-    <motion.div variants={staggerList} initial="hidden" animate="show" className="space-y-6">
-      <motion.div variants={listItem}>
+    <motion.div
+      variants={containerVariants}
+      initial={reducedMotion ? false : "hidden"}
+      animate="show"
+      className="space-y-6"
+    >
+      <motion.div variants={itemVariants}>
         <StatCards stats={stats} streak={currentStreak} />
       </motion.div>
 
-      <motion.div variants={listItem}>
+      <motion.div variants={itemVariants}>
         <InsightsRow
           reviews={stats.reviews}
           hourly={stats.hourly}
@@ -265,7 +326,7 @@ function Dashboard({
         />
       </motion.div>
 
-      <motion.div variants={listItem} className="space-y-4">
+      <motion.div variants={itemVariants} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Sparkles className="size-4 text-primary" aria-hidden />
@@ -300,7 +361,7 @@ function Dashboard({
         <CoachCards coach={stats.coach} today={today} deckName={deckName} onDrill={onDrill} />
       </motion.div>
 
-      <motion.div variants={listItem}>
+      <motion.div variants={itemVariants}>
         <Panel title={t("stats.panel.activity")}>
           <YearHeatmap
             reviews={stats.reviews}
@@ -311,7 +372,7 @@ function Dashboard({
         </Panel>
       </motion.div>
 
-      <motion.div variants={listItem}>
+      <motion.div variants={itemVariants}>
         <Panel title={t("stats.panel.retention")}>
           <RetentionChart
             weekly={stats.retention_weekly}
@@ -323,7 +384,7 @@ function Dashboard({
       </motion.div>
 
       <div className="grid gap-6 md:grid-cols-2">
-        <motion.div variants={listItem}>
+        <motion.div variants={itemVariants}>
           <Panel title={t("stats.panel.answers")}>
             <AnswerButtonsChart
               buttons={stats.answer_buttons}
@@ -333,7 +394,7 @@ function Dashboard({
             />
           </Panel>
         </motion.div>
-        <motion.div variants={listItem}>
+        <motion.div variants={itemVariants}>
           <Panel title={t("stats.panel.hourly")}>
             <HourlyChart hourly={stats.hourly} />
           </Panel>
@@ -341,7 +402,7 @@ function Dashboard({
       </div>
 
       <div className="grid gap-6 md:grid-cols-2">
-        <motion.div variants={listItem}>
+        <motion.div variants={itemVariants}>
           <Panel title={t("stats.panel.forecast")}>
             <ForecastChart
               forecast={stats.forecast}
@@ -352,14 +413,14 @@ function Dashboard({
             />
           </Panel>
         </motion.div>
-        <motion.div variants={listItem}>
+        <motion.div variants={itemVariants}>
           <Panel title={t("stats.panel.maturity")}>
             <MaturityDonut stats={stats} onDrill={onDrill} deckName={deckName} />
           </Panel>
         </motion.div>
       </div>
 
-      <motion.div variants={listItem}>
+      <motion.div variants={itemVariants}>
         <Panel title={t("stats.panel.fsrs")}>
           <FsrsPanels
             fsrs={stats.fsrs}
@@ -372,7 +433,7 @@ function Dashboard({
       </motion.div>
 
       {stats.deck_stats.length > 0 ? (
-        <motion.div variants={listItem}>
+        <motion.div variants={itemVariants}>
           <Panel title={t("nav.decks")}>
             <DeckTable
               deckStats={stats.deck_stats}

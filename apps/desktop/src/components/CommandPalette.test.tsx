@@ -107,4 +107,29 @@ describe("CommandPalette completeness (U4)", () => {
     fireEvent.keyDown(document, { key: "ن", code: "KeyK", ctrlKey: true });
     expect(await screen.findByText("Add note")).toBeInTheDocument();
   });
+
+  it("PROG3-NAV: exposes Progress and deep-jump Progress commands", async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    navigateMock.mockReset();
+    vi.spyOn(ipc.ipc, "listDecks").mockResolvedValue([]);
+
+    render(
+      <QueryClientProvider client={qc}>
+        <CommandPalette />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      useUi.getState().openPalette();
+    });
+
+    const todayItem = await screen.findByText("Progress: Today");
+    expect(screen.getByText("Progress")).toBeInTheDocument();
+    expect(screen.getByText("Progress: Month & streak")).toBeInTheDocument();
+    expect(screen.getByText("Progress: All-time stats")).toBeInTheDocument();
+
+    await user.click(todayItem);
+    expect(navigateMock).toHaveBeenCalledWith({ to: "/progress", search: { tab: "today" } });
+  });
 });

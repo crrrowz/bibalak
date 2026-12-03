@@ -8,6 +8,13 @@ describe("formatUndoAction", () => {
       setLocale("en");
       expect(formatUndoAction({ kind: "answer-card" })).toBe("Answer card");
       expect(formatUndoAction({ kind: "create-deck", name: "Math" })).toBe('Create deck "Math"');
+      expect(formatUndoAction({ kind: "bury-cards", count: 1 })).toBe("Bury 1 card");
+      expect(formatUndoAction({ kind: "postpone-cards", count: 2 })).toBe("Postpone 2 cards");
+
+      setLocale("ar");
+      expect(formatUndoAction({ kind: "postpone-cards", count: 1 })).toBe("تأجيل بطاقة واحدة");
+      expect(formatUndoAction({ kind: "postpone-cards", count: 2 })).toBe("تأجيل بطاقتين");
+      setLocale("en");
       expect(formatUndoAction({ kind: "rename-deck", name: "Bio" })).toBe('Rename deck to "Bio"');
       expect(formatUndoAction({ kind: "delete-deck", name: "Chem" })).toBe('Delete deck "Chem"');
 
@@ -85,6 +92,8 @@ describe("formatUndoAction", () => {
       expect(
         formatUndoAction({ kind: "reset-deck-progress", name: "Biology", count: 3 } as never),
       ).toBe('Reset progress for "Biology" (3 cards)');
+      expect(formatUndoAction({ kind: "delete-note", count: 2 })).toBe("Delete 2 notes");
+      expect(formatUndoAction({ kind: "tag-notes", count: 1 })).toBe("Update tags on 1 note");
 
       setLocale("ar");
       expect(formatUndoAction({ kind: "suspend-cards", count: 1 })).toBe("تعليق بطاقة واحدة");
@@ -93,6 +102,8 @@ describe("formatUndoAction", () => {
       expect(
         formatUndoAction({ kind: "reset-deck-progress", name: "Biology", count: 2 } as never),
       ).toContain("Biology");
+      expect(formatUndoAction({ kind: "delete-note", count: 1 })).toBe("حذف ملاحظة واحدة");
+      expect(formatUndoAction({ kind: "tag-notes", count: 2 })).toBe("تحديث وسوم ملاحظتين");
     } finally {
       setLocale("en");
     }

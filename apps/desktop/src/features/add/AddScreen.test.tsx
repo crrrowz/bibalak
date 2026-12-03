@@ -516,6 +516,8 @@ describe("AddScreen 16j shared toolbar", () => {
         is_image_occlusion: true,
         field_names: ["Image", "Occlusion"],
         note_count: 0,
+        deck_count: 0,
+        origin: "user",
       },
     ]);
     (

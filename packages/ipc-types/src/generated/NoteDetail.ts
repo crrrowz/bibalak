@@ -4,4 +4,4 @@ import type { NoteField } from "./NoteField";
 /**
  * Full note for the editor: ordered fields + tags + its note type.
  */
-export type NoteDetail = { note_id: number, notetype_name: string, fields: Array<NoteField>, tags: Array<string>, };
+export type NoteDetail = { note_id: number, deck_id?: number, notetype_name: string, fields: Array<NoteField>, tags: Array<string>, };

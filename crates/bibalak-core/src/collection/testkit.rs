@@ -24,5 +24,6 @@ pub(crate) fn deck(id: i64, name: &str, parent_id: Option<i64>, is_filtered: boo
         usn: -1,
         collapsed: false,
         is_filtered,
+        common_json: "{}".into(),
     }
 }

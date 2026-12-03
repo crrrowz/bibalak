@@ -104,7 +104,13 @@ export async function prepareForFrame(
   const prepared = prepareCard(html, opts.tauri);
   const doc = new DOMParser().parseFromString(prepared.html, "text/html");
 
-  renderMathInElement(doc.body, KATEX_OPTIONS);
+  if (
+    prepared.html.includes("$") ||
+    prepared.html.includes("\\(") ||
+    prepared.html.includes("\\[")
+  ) {
+    renderMathInElement(doc.body, KATEX_OPTIONS);
+  }
 
   const typeans = doc.querySelector<HTMLElement>(".keepsake-typeans");
   if (typeans) {
@@ -124,12 +130,17 @@ export async function prepareForFrame(
 }
 
 /** Current values of the theme variables a card stylesheet refers to. */
-export function themeVariables(...css: string[]): string {
+export function themeVariables(...css: Array<string | Element | null | undefined>): string {
+  let target: Element | null = null;
   const names = new Set<string>();
   for (const sheet of css) {
-    for (const m of sheet.matchAll(/var\(\s*--([\w-]+)/g)) names.add(m[1]);
+    if (typeof sheet === "string") {
+      for (const m of sheet.matchAll(/var\(\s*--([\w-]+)/g)) names.add(m[1]);
+    } else if (sheet && typeof sheet === "object" && "tagName" in sheet) {
+      target = sheet;
+    }
   }
-  const computed = getComputedStyle(document.documentElement);
+  const computed = getComputedStyle(target ?? document.documentElement);
   const decls = [...names]
     .map((n) => [n, computed.getPropertyValue(`--${n}`).trim()] as const)
     .filter(([, v]) => v && !/[;{}<]/.test(v))
@@ -140,6 +151,12 @@ export function themeVariables(...css: string[]): string {
 // ── Static frame stylesheet (fonts inlined) ───────────────────────────────────
 
 let staticCssPromise: Promise<string> | null = null;
+let cachedStaticCss: string | null = null;
+
+/** Returns the cached static CSS immediately when already resolved. */
+export function peekStaticCss(): string | null {
+  return cachedStaticCss;
+}
 
 /**
  * Base card CSS + KaTeX CSS + the app font, with font files inlined as data
@@ -147,6 +164,8 @@ let staticCssPromise: Promise<string> | null = null;
  * them from the app.
  */
 export function frameStaticCss(): Promise<string> {
+  const ready = peekStaticCss();
+  if (ready !== null) return Promise.resolve(ready);
   staticCssPromise ??= (async () => {
     const appFonts = [...document.styleSheets]
       .flatMap((sheet) => {
@@ -163,7 +182,9 @@ export function frameStaticCss(): Promise<string> {
       )
       .map((rule) => rule.cssText)
       .join("\n");
-    return inlineFontUrls(`${appFonts}\n${katexCss}\n${cardBaseCss}`);
+    const built = await inlineFontUrls(`${appFonts}\n${katexCss}\n${cardBaseCss}`);
+    cachedStaticCss = built;
+    return built;
   })();
   return staticCssPromise;
 }
@@ -311,13 +332,43 @@ const FRAME_RUNTIME = `(function () {
   send({ type: "ready" });
 })();`;
 
+/**
+ * Frame `<meta>` CSP (ADR-043, ADR-044). Drops `https:` from `img-src` and
+ * `media-src` unless the card's deck explicitly allows remote images; never `http:`.
+ */
+export function buildFrameCsp(allowRemoteImages = false): string {
+  const remote = allowRemoteImages ? " https:" : "";
+  const mediaSources = `'self' data: blob:${remote} http://bibalak-media.localhost bibalak-media:`;
+  return [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    "font-src 'self' data:",
+    `img-src ${mediaSources}`,
+    `media-src ${mediaSources}`,
+    "connect-src 'none'",
+    "worker-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
 /** The frame's `srcdoc`. `css` is trusted app CSS (see `frameStaticCss`). */
-export function buildFrameDocument({ css }: { css: string }): string {
+export function buildFrameDocument({
+  css,
+  allowRemoteImages = false,
+}: {
+  css: string;
+  allowRemoteImages?: boolean;
+}): string {
   const safeCss = css.replace(/<\/style/gi, "<\\/style");
+  const csp = buildFrameCsp(allowRemoteImages);
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
 <style>html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; user-select: text; }</style>
 <style id="ks-static">${safeCss}</style>
 <style id="ks-theme"></style>

@@ -53,6 +53,7 @@ fn write_then_read_round_trips() {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![Notetype {
             id: 10,

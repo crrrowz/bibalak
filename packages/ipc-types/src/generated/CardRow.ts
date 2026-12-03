@@ -11,7 +11,7 @@ export type CardRow = { card_id: number, note_id: number,
  */
 sort_field: string, deck: string, notetype: string, tags: Array<string>, 
 /**
- * Raw queue value: -3 sibling-buried, -2 buried, -1 suspended, 0 new, 1 learn, 2 review.
+ * Raw queue value: -3 manually buried, -2 sibling-buried, -1 suspended, 0 new, 1 learn, 2 review.
  */
 queue: number, 
 /**

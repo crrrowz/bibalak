@@ -3,6 +3,36 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Key inside `decks.common` JSON storing the per-deck remote image allowance (`bool`).
+pub const KEEPSAKE_REMOTE_IMAGES_KEY: &str = "keepsakeRemoteImages";
+
+/// Parse `"keepsakeRemoteImages"` from `decks.common` JSON (`None` = not asked yet).
+pub fn parse_remote_images_flag(common_json: &str) -> Option<bool> {
+    serde_json::from_str::<serde_json::Value>(common_json)
+        .ok()
+        .and_then(|v| v.get(KEEPSAKE_REMOTE_IMAGES_KEY).and_then(|b| b.as_bool()))
+}
+
+/// Set or remove `"keepsakeRemoteImages"` inside `decks.common` JSON, preserving sibling keys.
+pub fn apply_remote_images_flag(common_json: &str, allow: Option<bool>) -> String {
+    let mut map = match serde_json::from_str::<serde_json::Value>(common_json) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    match allow {
+        Some(v) => {
+            map.insert(
+                KEEPSAKE_REMOTE_IMAGES_KEY.into(),
+                serde_json::Value::Bool(v),
+            );
+        }
+        None => {
+            map.remove(KEEPSAKE_REMOTE_IMAGES_KEY);
+        }
+    }
+    serde_json::Value::Object(map).to_string()
+}
+
 /// A deck. `name` is the full Anki-style path (e.g. `"Med::Anatomy::Head"`);
 /// `parent_id` is the denormalized immediate parent for fast tree rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +47,9 @@ pub struct Deck {
     pub usn: i64,
     pub collapsed: bool,
     pub is_filtered: bool,
+    /// Extra per-deck JSON metadata (`decks.common` column, e.g. `keepsakeRemoteImages`).
+    #[serde(default)]
+    pub common_json: String,
 }
 
 /// A deck options group (limits, learning steps, scheduler choice, FSRS params),
@@ -81,7 +114,7 @@ pub struct Note {
 
 /// Snapshot of a note's editable content (fields + tags), captured before
 /// bulk find-and-replace so undo restores it through the normal update path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteSnapshot {
     pub note_id: i64,
     pub fields: Vec<String>,
@@ -90,7 +123,7 @@ pub struct NoteSnapshot {
 
 /// Snapshot of a note and its cards before `change_note_type` so undo restores
 /// the original note type, field contents, and per-card scheduling rows.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoteTypeChangeSnapshot {
     pub note_id: i64,
     pub notetype_id: i64,

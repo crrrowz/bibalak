@@ -4,7 +4,9 @@
 use bibalak_core::ipc::{
     FieldOptions, FieldRemoveWarning, IpcError, NotetypeDetail, RenderedPreview,
 };
-use bibalak_core::notetype_preset::{NotetypePreset, TemplateLintHint};
+use bibalak_core::notetype_preset::{
+    layout_catalog, LayoutCatalogEntry, NotetypePreset, TemplateLintHint,
+};
 use bibalak_render::{RenderRequest, Template};
 use tauri::AppHandle;
 
@@ -259,6 +261,52 @@ pub async fn preview_template(
         Ok(RenderedPreview {
             question: rendered.question,
             answer: rendered.answer,
+            css: None,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_notetype_layouts() -> IpcResult<Vec<LayoutCatalogEntry>> {
+    Ok(layout_catalog())
+}
+
+/// Compile an unsaved `NotetypePreset` and render one template card side
+/// via `bibalak-render` without mutating the database.
+#[tauri::command]
+pub async fn preview_notetype_preset(
+    app: AppHandle,
+    notetype_id: i64,
+    preset: NotetypePreset,
+    template_ord: i64,
+    note_id: Option<i64>,
+) -> IpcResult<RenderedPreview> {
+    with_collection(app, move |collection| {
+        let prepared =
+            collection.prepare_preset_preview(notetype_id, &preset, template_ord, note_id)?;
+        let rendered = bibalak_render::render(&RenderRequest {
+            template: Template {
+                qfmt: &prepared.template.qfmt,
+                afmt: &prepared.template.afmt,
+            },
+            fields: &prepared.fields,
+            card_ord: template_ord as u16,
+            is_cloze: prepared.is_cloze,
+            notetype: &prepared.notetype_name,
+            card_name: &prepared.template.name,
+            deck: "Preview",
+            subdeck: "Preview",
+            ..RenderRequest::default()
+        })
+        .map_err(|e| IpcError {
+            kind: bibalak_core::ipc::IpcErrorKind::Invalid,
+            message: e.to_string(),
+        })?;
+        Ok(RenderedPreview {
+            question: rendered.question,
+            answer: rendered.answer,
+            css: Some(prepared.css),
         })
     })
     .await

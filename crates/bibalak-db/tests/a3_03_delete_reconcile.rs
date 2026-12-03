@@ -79,6 +79,7 @@ fn seed_study_deck_cards(c: &Collection, count: usize) -> (i64, Vec<(i64, i64)>)
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
             Deck {
                 id: 2,
@@ -89,6 +90,7 @@ fn seed_study_deck_cards(c: &Collection, count: usize) -> (i64, Vec<(i64, i64)>)
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
         ],
         deck_configs: vec![],

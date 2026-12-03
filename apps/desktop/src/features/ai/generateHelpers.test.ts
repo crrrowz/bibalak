@@ -23,6 +23,8 @@ describe("generateHelpers & aiFormat (AI1)", () => {
         kind: 0n,
         field_names: ["Front", "Back"],
         note_count: 1,
+        deck_count: 1,
+        origin: "builtin" as const,
       },
       {
         id: 2,
@@ -30,6 +32,8 @@ describe("generateHelpers & aiFormat (AI1)", () => {
         kind: 1n,
         field_names: ["Text", "Back Extra"],
         note_count: 1,
+        deck_count: 1,
+        origin: "builtin" as const,
       },
       {
         id: 3,
@@ -38,6 +42,8 @@ describe("generateHelpers & aiFormat (AI1)", () => {
         is_image_occlusion: true,
         field_names: ["Image", "Occlusion", "Header"],
         note_count: 0,
+        deck_count: 0,
+        origin: "user" as const,
       },
       {
         id: 4,
@@ -45,6 +51,8 @@ describe("generateHelpers & aiFormat (AI1)", () => {
         kind: 1n,
         field_names: ["Text", "Back Extra"],
         note_count: 0,
+        deck_count: 0,
+        origin: "builtin" as const,
       },
     ];
     expect(matchingNotetypesForKind(list, "basic").map((n) => n.name)).toEqual(["Basic"]);

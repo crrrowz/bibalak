@@ -1,5 +1,6 @@
 import { ipc } from "./ipc";
 import { mediaUrl } from "./renderCard";
+import { classifyImageSrc } from "./remoteImages";
 import type { MediaFieldKind } from "./noteFieldGroups";
 
 export const MEDIA_PICKER_EXTENSIONS: Record<MediaFieldKind, string[]> = {
@@ -8,7 +9,7 @@ export const MEDIA_PICKER_EXTENSIONS: Record<MediaFieldKind, string[]> = {
   video: ["mp4", "webm", "mkv", "mov"],
 };
 
-const BARE_SRC_RE = /(<(?:img|video|audio|source)\b[^>]*?\s)src=(["'])([^"':/][^"']*)\2/gi;
+const BARE_SRC_RE = /(<(?:img|video|audio|source)\b[^>]*?\s)src=(["'])([^"']+)\2/gi;
 const SERVED_SRC_RE =
   /(<(?:img|video|audio|source)\b[^>]*?\s)src=(["'])(?:bibalak-media:\/\/localhost\/|http:\/\/bibalak-media\.localhost\/)([^"']+)\2/gi;
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|avif|ico)$/i;
@@ -55,10 +56,10 @@ function safeDecodeURIComponent(encoded: string): string {
 /** Rewrite bare media filenames to servable URLs, for showing stored field HTML in the editor. */
 export function toDisplayHtml(html: string, tauri: boolean): string {
   if (!tauri) return html;
-  return html.replace(
-    BARE_SRC_RE,
-    (_, pre: string, quote: string, name: string) => `${pre}src=${quote}${mediaUrl(name)}${quote}`,
-  );
+  return html.replace(BARE_SRC_RE, (whole, pre: string, quote: string, name: string) => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(name.trim())) return whole;
+    return `${pre}src=${quote}${mediaUrl(name)}${quote}`;
+  });
 }
 
 /** Rewrite servable media URLs back to bare filenames, before persisting editor HTML. */
@@ -210,15 +211,39 @@ export function appendMediaTagToHtml(current: string, tag: string): string {
   return `${current}${current.endsWith(" ") ? "" : " "}${tag}`;
 }
 
+export interface RemoteImageRef {
+  rawSrc: string;
+  host: string;
+  isHttps: boolean;
+}
+
+/** Return unique remote `http(s):` / protocol-relative image references found in `html`. */
+export function extractRemoteImageRefs(html: string): RemoteImageRef[] {
+  const seen = new Set<string>();
+  const out: RemoteImageRef[] = [];
+  IMG_SRC_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = IMG_SRC_RE.exec(html)) !== null) {
+    const rawSrc = m[2] ?? "";
+    const cls = classifyImageSrc(rawSrc);
+    if (cls.kind === "local" || seen.has(rawSrc)) continue;
+    seen.add(rawSrc);
+    out.push({ rawSrc, host: cls.host, isHttps: cls.kind === "remote-https" });
+  }
+  return out;
+}
+
 /** Inspect field HTML to determine embedded media references and whether non-media text exists. */
 export function analyzeFieldMediaContent(html: string): {
   soundRefs: string[];
   imageRefs: Array<{ rawSrc: string; name: string }>;
+  remoteImageRefs: RemoteImageRef[];
   hasText: boolean;
   pureKind: MediaFieldKind | null;
 } {
   const soundRefs = extractSoundRefs(html);
   const imageRefs = extractImageRefs(html);
+  const remoteImageRefs = extractRemoteImageRefs(html);
   const stripped = html
     .replace(/\[sound:[^\]]+\]/gi, "")
     .replace(/<img\b[^>]*>/gi, "")
@@ -228,13 +253,13 @@ export function analyzeFieldMediaContent(html: string): {
   const hasText = stripped.length > 0;
   let pureKind: MediaFieldKind | null = null;
   if (!hasText) {
-    if (imageRefs.length > 0 && soundRefs.length === 0) {
+    if ((imageRefs.length > 0 || remoteImageRefs.length > 0) && soundRefs.length === 0) {
       pureKind = "image";
-    } else if (soundRefs.length > 0 && imageRefs.length === 0) {
+    } else if (soundRefs.length > 0 && imageRefs.length === 0 && remoteImageRefs.length === 0) {
       pureKind = soundRefs.every((name) => VIDEO_EXT_RE.test(name)) ? "video" : "audio";
     }
   }
-  return { soundRefs, imageRefs, hasText, pureKind };
+  return { soundRefs, imageRefs, remoteImageRefs, hasText, pureKind };
 }
 
 /** Replace `[sound:oldName]` or `<img src="rawSrc">` in stored field HTML. */

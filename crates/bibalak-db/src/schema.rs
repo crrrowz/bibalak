@@ -625,6 +625,38 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_notes_sort_field
         ON notes(sort_field COLLATE NOCASE);
     "#,
+    // v16 -> v17 (ADR-041): local-only persisted undo journal.
+    r#"
+    CREATE TABLE undo_journal (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_ms   INTEGER NOT NULL,
+        card_id      INTEGER NULL,
+        label_json   TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        size_bytes   INTEGER NOT NULL
+    );
+    CREATE INDEX idx_undo_journal_created
+        ON undo_journal(created_ms, id);
+    "#,
+    // v17 -> v18 (ADR-042 + F14): local-only timed card snooze table, plus
+    // one-time swap of bury queue codes to match Anki rslib CardQueue
+    // (-2 = sibling/scheduler buried, -3 = manually/user buried).
+    r#"
+    CREATE TABLE card_snooze (
+        card_id  INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+        until_ms INTEGER NOT NULL
+    );
+    CREATE INDEX idx_card_snooze_until
+        ON card_snooze(until_ms);
+
+    UPDATE cards
+    SET queue = CASE
+        WHEN queue = -2 THEN -3
+        WHEN queue = -3 THEN -2
+        ELSE queue
+    END
+    WHERE queue IN (-2, -3);
+    "#,
 ];
 
 /// Grave record types (matches Anki: card, note, deck).

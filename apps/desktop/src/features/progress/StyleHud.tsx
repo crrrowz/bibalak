@@ -3,6 +3,7 @@ import { AvatarStage } from "@/components/avatar/AvatarStage";
 import { FrostShieldIcon, StreakFlameIcon } from "@/components/icons/game";
 import { GoldIcon, KnowledgePointsIcon } from "@/components/icons/progress";
 import { Button } from "@/components/ui/button";
+import { navigateToNotificationLink } from "@/features/notifications/notificationLink";
 import { useGameDepthState } from "@/features/game/depth/useGameDepth";
 import { useGameState } from "@/features/game/useGameState";
 import { GoalRing } from "@/features/motivation/GoalRing";
@@ -16,7 +17,7 @@ import { isTauri } from "@/lib/ipc";
 import { avatarBounce, useReducedMotion } from "@/lib/motion";
 import { formatCurrency } from "@/lib/styles/scholar";
 import { getStyleSkin } from "@/lib/styles/skins";
-import { useOptionalNavigate, type OptionalRouteTarget } from "@/lib/useOptionalNavigate";
+import { useOptionalNavigate } from "@/lib/useOptionalNavigate";
 import { cn } from "@/lib/utils";
 import { useStyle } from "@/stores/style";
 
@@ -135,10 +136,10 @@ export function StyleHud({ inFocus = false }: StyleHudProps) {
   const currencyText = formatCurrency(displayGoldCents, skin.id);
   const streakText = tn(skin.hud.streakKeyBase, streak, { count: formatNumber(streak) });
 
-  const go = (to: OptionalRouteTarget) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+  const go = (target: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (navigate) {
       e.preventDefault();
-      navigate(to);
+      navigateToNotificationLink(target, navigate);
     }
   };
 
@@ -212,24 +213,19 @@ export function StyleHud({ inFocus = false }: StyleHudProps) {
 
         {/* Currency, Streak & Freezes */}
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-xs lg:flex-nowrap">
-          {skin.id === "game" ? (
-            <a
-              href={skin.hud.currencyLinkTo}
-              onClick={go(skin.hud.currencyLinkTo)}
-              className={cn(
-                "inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-card px-1.5 py-0.5 font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                skin.hud.currencyClass,
-              )}
-            >
-              <CurrencyIcon className="size-3.5 shrink-0" />
-              <span className="tnum">{currencyText}</span>
-            </a>
-          ) : (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-card px-1.5 py-0.5 font-medium text-foreground">
-              <CurrencyIcon className="size-3.5 shrink-0 text-primary" />
-              <span className="tnum">{currencyText}</span>
-            </span>
-          )}
+          <a
+            href={skin.hud.currencyLinkTo}
+            onClick={go(skin.hud.currencyLinkTo)}
+            className={cn(
+              "inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-card px-1.5 py-0.5 font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              skin.hud.currencyClass,
+            )}
+          >
+            <CurrencyIcon
+              className={cn("size-3.5 shrink-0", skin.id === "scholar" && "text-primary")}
+            />
+            <span className="tnum">{currencyText}</span>
+          </a>
 
           {motivation && (
             <a
@@ -252,8 +248,8 @@ export function StyleHud({ inFocus = false }: StyleHudProps) {
           )}
 
           <a
-            href="/streak"
-            onClick={go("/streak")}
+            href="/progress?tab=month"
+            onClick={go("/progress?tab=month")}
             className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-card px-1.5 py-0.5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <StreakFlameIcon className="size-3.5 shrink-0 text-primary" />

@@ -31,6 +31,9 @@ pub enum CoreError {
     #[error("invalid input: {0}")]
     Invalid(String),
 
+    #[error("cannot undo: {0}")]
+    UndoConflict(String),
+
     #[error("cancelled")]
     Cancelled,
 

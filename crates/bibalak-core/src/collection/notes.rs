@@ -1,9 +1,11 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::error::{CoreError, CoreResult};
 use crate::events::{DomainEvent, EventSink};
 use crate::ipc::{
     AddNoteResult, AddNotesBatchResult, BatchNoteInput, NoteDetail, NoteOverview, TagCount,
 };
-use crate::undo::UndoAction;
+use crate::undo::{UndoAction, UndoPayload};
 use crate::Collection;
 
 impl Collection {
@@ -34,16 +36,24 @@ impl Collection {
         if first_field.is_empty() {
             return Err(CoreError::Invalid("first field cannot be empty".into()));
         }
-        let (note_id, cards_added) = self.storage.add_note_with_cards(
-            notetype_id,
-            deck_id,
-            fields,
-            tags,
-            self.clock.now_ms(),
-        )?;
-        self.record_undo(UndoAction::AddNote { count: 1 }, move |s, undo_now| {
-            s.delete_notes(&[note_id], undo_now)
-        });
+        let now_ms = self.clock.now_ms();
+        let (note_id, cards_added) = self.run_undoable_tx(|| {
+            let (note_id, cards_added) =
+                self.storage
+                    .add_note_with_cards(notetype_id, deck_id, fields, tags, now_ms)?;
+            let ids = [note_id];
+            let expected_note_mods = self.storage.note_versions(&ids)?;
+            let expected_card_mods = self.storage.note_card_versions(&ids)?;
+            let payload = UndoPayload::AddNote {
+                note_ids: vec![note_id],
+                expected_note_mods,
+                expected_card_mods,
+            };
+            Ok((
+                (note_id, cards_added),
+                Some((UndoAction::AddNote { count: 1 }, None, payload)),
+            ))
+        })?;
         self.events.emit(DomainEvent::NoteAdded { note_id });
         Ok(AddNoteResult {
             note_id,
@@ -71,14 +81,24 @@ impl Collection {
                 return Err(CoreError::Invalid("first field cannot be empty".into()));
             }
         }
-        let (note_ids, cards_added) =
-            self.storage
-                .add_notes_batch(notetype_id, deck_id, notes, self.clock.now_ms())?;
-        let undo_ids = note_ids.clone();
-        let count = u32::try_from(undo_ids.len()).unwrap_or(u32::MAX);
-        self.record_undo(UndoAction::AddNote { count }, move |s, undo_now| {
-            s.delete_notes(&undo_ids, undo_now)
-        });
+        let now_ms = self.clock.now_ms();
+        let (note_ids, cards_added) = self.run_undoable_tx(|| {
+            let (note_ids, cards_added) =
+                self.storage
+                    .add_notes_batch(notetype_id, deck_id, notes, now_ms)?;
+            let count = u32::try_from(note_ids.len()).unwrap_or(u32::MAX);
+            let expected_note_mods = self.storage.note_versions(&note_ids)?;
+            let expected_card_mods = self.storage.note_card_versions(&note_ids)?;
+            let payload = UndoPayload::AddNote {
+                note_ids: note_ids.clone(),
+                expected_note_mods,
+                expected_card_mods,
+            };
+            Ok((
+                (note_ids, cards_added),
+                Some((UndoAction::AddNote { count }, None, payload)),
+            ))
+        })?;
         self.events.emit(DomainEvent::NotesUpdated {
             note_ids: note_ids.clone(),
         });
@@ -105,16 +125,36 @@ impl Collection {
 
     /// Save edited note field values + tags.
     pub fn update_note(&self, note_id: i64, fields: &[String], tags: &[String]) -> CoreResult<()> {
-        let prev = self.storage.note_detail(note_id)?;
-        self.storage
-            .update_note(note_id, fields, tags, self.clock.now_ms())?;
-        if let Some(prev) = prev {
+        let now_ms = self.clock.now_ms();
+        self.run_undoable_tx(|| {
+            let prev_mod_ms = self
+                .storage
+                .note_versions(&[note_id])?
+                .into_iter()
+                .next()
+                .map_or(0, |rv| rv.mod_ms);
+            let prev = self.storage.note_detail(note_id)?;
+            self.storage.update_note(note_id, fields, tags, now_ms)?;
+            let Some(prev) = prev else {
+                return Ok(((), None));
+            };
             let prev_fields: Vec<String> = prev.fields.into_iter().map(|f| f.value).collect();
             let prev_tags = prev.tags;
-            self.record_undo(UndoAction::EditNote, move |s, undo_now| {
-                s.update_note(note_id, &prev_fields, &prev_tags, undo_now)
-            });
-        }
+            let expected_mod_ms = self
+                .storage
+                .note_versions(&[note_id])?
+                .into_iter()
+                .next()
+                .map_or(now_ms, |rv| rv.mod_ms);
+            let payload = UndoPayload::EditNote {
+                note_id,
+                prev_fields,
+                prev_tags,
+                expected_mod_ms,
+                prev_mod_ms,
+            };
+            Ok(((), Some((UndoAction::EditNote, None, payload))))
+        })?;
         self.events.emit(DomainEvent::NoteUpdated { note_id });
         Ok(())
     }
@@ -125,15 +165,38 @@ impl Collection {
     }
 
     /// Delete notes (and their cards + revlogs). Reconciles motivation quests,
-    /// clears undo history, and emits SchemaChanged.
+    /// records a persisted undo step (falling back to session-only if oversized),
+    /// and emits SchemaChanged.
     ///
     /// A3-03 rule: already-earned XP from past reviews stays in `progress_ledger`,
     /// while quest bonuses that no longer hold are revoked (same rule as answer
     /// undo; unlike F1 full deck reset, which wipes the deck's earned XP).
     pub fn delete_notes(&self, note_ids: &[i64]) -> CoreResult<()> {
-        self.storage.delete_notes(note_ids, self.clock.now_ms())?;
+        if note_ids.is_empty() {
+            return Ok(());
+        }
+        let now_ms = self.clock.now_ms();
+        let removed = self.run_undoable_tx(|| {
+            let removed = self.storage.snapshot_notes_for_delete(note_ids)?;
+            self.storage.delete_notes(note_ids, now_ms)?;
+            if removed.notes.is_empty() {
+                return Ok((removed, None));
+            }
+            let count = removed.notes.len() as u32;
+            let payload = UndoPayload::DeleteNotes {
+                removed: removed.clone(),
+            };
+            Ok((
+                removed,
+                Some((UndoAction::DeleteNote { count }, None, payload)),
+            ))
+        })?;
+        if let Some(undone_id) = self.last_undone_card_id() {
+            if removed.cards.iter().any(|c| c.id == undone_id) {
+                self.set_last_undone_card_id(None);
+            }
+        }
         let _ = self.reconcile_motivation(true)?;
-        self.clear_undo();
         self.events.emit(DomainEvent::SchemaChanged);
         Ok(())
     }
@@ -154,14 +217,47 @@ impl Collection {
         Ok(())
     }
 
+    fn run_tag_notes_undo<T>(
+        &self,
+        note_ids: &[i64],
+        deleted_tags: Vec<String>,
+        mut op: impl FnMut() -> CoreResult<T>,
+    ) -> CoreResult<T> {
+        self.run_undoable_tx(|| {
+            let mut snapshots = self.storage.note_tag_snapshots(note_ids)?;
+            let out = op()?;
+            if snapshots.is_empty() {
+                return Ok((out, None));
+            }
+            let post_mods: HashMap<i64, i64> = self
+                .storage
+                .note_versions(note_ids)?
+                .into_iter()
+                .map(|rv| (rv.id, rv.mod_ms))
+                .collect();
+            for snap in &mut snapshots {
+                if let Some(&m) = post_mods.get(&snap.note_id) {
+                    snap.expected_mod_ms = m;
+                }
+            }
+            let count = snapshots.len() as u32;
+            let payload = UndoPayload::TagNotes {
+                notes: snapshots,
+                deleted_tags: deleted_tags.clone(),
+            };
+            Ok((out, Some((UndoAction::TagNotes { count }, None, payload))))
+        })
+    }
+
     /// Bulk: add a tag to many notes. Runs in one transaction and emits one NotesUpdated event.
     pub fn bulk_add_tag(&self, note_ids: &[i64], tag: &str) -> CoreResult<()> {
         if note_ids.is_empty() {
             return Ok(());
         }
         let now = self.clock.now_ms();
-        self.storage.bulk_add_tag(note_ids, tag, now)?;
-        self.clear_undo();
+        self.run_tag_notes_undo(note_ids, vec![], || {
+            self.storage.bulk_add_tag(note_ids, tag, now)
+        })?;
         self.events.emit(DomainEvent::NotesUpdated {
             note_ids: note_ids.to_vec(),
         });
@@ -174,8 +270,9 @@ impl Collection {
             return Ok(());
         }
         let now = self.clock.now_ms();
-        self.storage.bulk_add_tags(note_ids, tags, now)?;
-        self.clear_undo();
+        self.run_tag_notes_undo(note_ids, vec![], || {
+            self.storage.bulk_add_tags(note_ids, tags, now)
+        })?;
         self.events.emit(DomainEvent::NotesUpdated {
             note_ids: note_ids.to_vec(),
         });
@@ -188,8 +285,9 @@ impl Collection {
             return Ok(());
         }
         let now = self.clock.now_ms();
-        self.storage.bulk_remove_tag(note_ids, tag, now)?;
-        self.clear_undo();
+        self.run_tag_notes_undo(note_ids, vec![], || {
+            self.storage.bulk_remove_tag(note_ids, tag, now)
+        })?;
         self.events.emit(DomainEvent::NotesUpdated {
             note_ids: note_ids.to_vec(),
         });
@@ -202,8 +300,9 @@ impl Collection {
             return Ok(());
         }
         let now = self.clock.now_ms();
-        self.storage.bulk_remove_tags(note_ids, tags, now)?;
-        self.clear_undo();
+        self.run_tag_notes_undo(note_ids, vec![], || {
+            self.storage.bulk_remove_tags(note_ids, tags, now)
+        })?;
         self.events.emit(DomainEvent::NotesUpdated {
             note_ids: note_ids.to_vec(),
         });
@@ -219,25 +318,103 @@ impl Collection {
     }
 
     pub fn rename_tag(&self, old_tag: &str, new_tag: &str) -> CoreResult<u32> {
-        let n = self
-            .storage
-            .rename_tag(old_tag, new_tag, self.clock.now_ms())?;
-        self.clear_undo();
+        let now = self.clock.now_ms();
+        let n = self.run_undoable_tx(|| {
+            let note_ids = self.storage.note_ids_with_tag(old_tag)?;
+            let mut snapshots = self.storage.note_tag_snapshots(&note_ids)?;
+            let n = self.storage.rename_tag(old_tag, new_tag, now)?;
+            if n == 0 || snapshots.is_empty() {
+                return Ok((n, None));
+            }
+            let post_mods: HashMap<i64, i64> = self
+                .storage
+                .note_versions(&note_ids)?
+                .into_iter()
+                .map(|rv| (rv.id, rv.mod_ms))
+                .collect();
+            for snap in &mut snapshots {
+                if let Some(&m) = post_mods.get(&snap.note_id) {
+                    snap.expected_mod_ms = m;
+                }
+            }
+            let count = snapshots.len() as u32;
+            let payload = UndoPayload::TagNotes {
+                notes: snapshots,
+                deleted_tags: vec![new_tag.trim().to_string()],
+            };
+            Ok((n, Some((UndoAction::TagNotes { count }, None, payload))))
+        })?;
         self.events.emit(DomainEvent::SchemaChanged);
         Ok(n)
     }
 
     pub fn delete_tag(&self, tag: &str) -> CoreResult<u32> {
-        let n = self.storage.delete_tag(tag, self.clock.now_ms())?;
-        self.clear_undo();
+        let now = self.clock.now_ms();
+        let n = self.run_undoable_tx(|| {
+            let note_ids = self.storage.note_ids_with_tag(tag)?;
+            let mut snapshots = self.storage.note_tag_snapshots(&note_ids)?;
+            let n = self.storage.delete_tag(tag, now)?;
+            if n == 0 || snapshots.is_empty() {
+                return Ok((n, None));
+            }
+            let post_mods: HashMap<i64, i64> = self
+                .storage
+                .note_versions(&note_ids)?
+                .into_iter()
+                .map(|rv| (rv.id, rv.mod_ms))
+                .collect();
+            for snap in &mut snapshots {
+                if let Some(&m) = post_mods.get(&snap.note_id) {
+                    snap.expected_mod_ms = m;
+                }
+            }
+            let count = snapshots.len() as u32;
+            let payload = UndoPayload::TagNotes {
+                notes: snapshots,
+                deleted_tags: vec![],
+            };
+            Ok((n, Some((UndoAction::TagNotes { count }, None, payload))))
+        })?;
         self.events.emit(DomainEvent::SchemaChanged);
         Ok(n)
     }
 
     pub fn merge_tags(&self, sources: Vec<String>, target: &str) -> CoreResult<()> {
-        self.storage
-            .merge_tags(&sources, target, self.clock.now_ms())?;
-        self.clear_undo();
+        let now = self.clock.now_ms();
+        let target_trimmed = target.trim();
+        self.run_undoable_tx(|| {
+            let mut id_set = HashSet::new();
+            for s in &sources {
+                if s.trim() != target_trimmed {
+                    for id in self.storage.note_ids_with_tag(s)? {
+                        id_set.insert(id);
+                    }
+                }
+            }
+            let note_ids: Vec<i64> = id_set.into_iter().collect();
+            let mut snapshots = self.storage.note_tag_snapshots(&note_ids)?;
+            self.storage.merge_tags(&sources, target, now)?;
+            if snapshots.is_empty() {
+                return Ok(((), None));
+            }
+            let post_mods: HashMap<i64, i64> = self
+                .storage
+                .note_versions(&note_ids)?
+                .into_iter()
+                .map(|rv| (rv.id, rv.mod_ms))
+                .collect();
+            for snap in &mut snapshots {
+                if let Some(&m) = post_mods.get(&snap.note_id) {
+                    snap.expected_mod_ms = m;
+                }
+            }
+            let count = snapshots.len() as u32;
+            let payload = UndoPayload::TagNotes {
+                notes: snapshots,
+                deleted_tags: vec![target_trimmed.to_string()],
+            };
+            Ok(((), Some((UndoAction::TagNotes { count }, None, payload))))
+        })?;
         self.events.emit(DomainEvent::SchemaChanged);
         Ok(())
     }
@@ -311,6 +488,7 @@ mod tests {
             collapsed: false,
             mod_ms: 0,
             usn: 0,
+            common_json: "{}".into(),
         });
         storage.decks.lock().unwrap().push(crate::Deck {
             id: 2,
@@ -321,6 +499,7 @@ mod tests {
             collapsed: false,
             mod_ms: 0,
             usn: 0,
+            common_json: "{}".into(),
         });
         let clock = Arc::new(FixedClock(1_700_000_000_000));
         let col = Collection::new(storage, clock).unwrap();

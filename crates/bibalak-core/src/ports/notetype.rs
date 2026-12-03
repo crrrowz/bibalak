@@ -34,6 +34,9 @@ pub trait NotetypeStore: Send + Sync {
     /// Count notes referencing `notetype_id`.
     fn note_count_for_notetype(&self, notetype_id: i64) -> CoreResult<u32>;
 
+    /// Distinct decks holding at least one card for each note type (grouped query).
+    fn deck_counts_by_notetype(&self) -> CoreResult<std::collections::HashMap<i64, u32>>;
+
     /// Rename a note type.
     fn rename_notetype(&self, notetype_id: i64, name: &str, now_ms: i64) -> CoreResult<()>;
 

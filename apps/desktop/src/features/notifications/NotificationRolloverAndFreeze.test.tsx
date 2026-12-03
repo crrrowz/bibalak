@@ -70,7 +70,7 @@ describe("A3-13: Rollover refresh, freeze dedupeKey, and toast timer preservatio
   });
 
   it("assigns a dedupeKey and contextual link to manual streak freeze notifications", () => {
-    window.history.replaceState(null, "", "/streak");
+    window.history.replaceState(null, "", "/progress?tab=month");
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
@@ -110,7 +110,7 @@ describe("A3-13: Rollover refresh, freeze dedupeKey, and toast timer preservatio
     const freezeNotif = useNotificationStore.getState().items.find((n) => n.kind === "freeze");
     expect(freezeNotif).toBeDefined();
     expect(freezeNotif?.dedupeKey).toBeTruthy();
-    expect(freezeNotif?.link).toBe("/streak");
+    expect(freezeNotif?.link).toBe("/progress?tab=month");
   });
 
   it("preserves remaining toast dismiss duration across blocking modals", async () => {

@@ -1,14 +1,26 @@
 use crate::error::{CoreError, CoreResult};
 use crate::events::{DomainEvent, EventSink};
 use crate::ipc::{
-    FieldOptions, FieldRemoveWarning, NotetypeDetail, NotetypeSummary, TemplateSummary,
+    FieldOptions, FieldRemoveWarning, FieldSummary, NotetypeDetail, NotetypeSummary,
+    TemplateSummary,
 };
 use crate::model::Notetype;
 use crate::notetype_preset::{
-    compile_preset, is_image_occlusion_config, lint_templates, EditorMode, NotetypePreset,
-    TemplateLintHint,
+    classify_notetype_origin, compile_preset, is_image_occlusion_config, lint_templates,
+    CompiledTemplate, EditorMode, NotetypePreset, TemplateLintHint,
 };
 use crate::Collection;
+
+/// Compiled template, CSS, and sample field values prepared for read-only
+/// preset preview rendering (`preview_notetype_preset`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedPresetPreview {
+    pub notetype_name: String,
+    pub is_cloze: bool,
+    pub template: CompiledTemplate,
+    pub css: String,
+    pub fields: Vec<(String, String)>,
+}
 
 fn unique_notetype_name(existing: &[Notetype], base_name: &str) -> String {
     let mut final_name = base_name.to_string();
@@ -24,13 +36,39 @@ fn unique_notetype_name(existing: &[Notetype], base_name: &str) -> String {
 }
 
 impl Collection {
-    /// All note types with their ordered field names, for the Add Note picker.
+    /// All note types with their ordered field names, note/deck counts, and origin group.
     pub fn list_notetypes(&self) -> CoreResult<Vec<NotetypeSummary>> {
         let notetypes = self.storage.list_notetypes()?;
+        let deck_counts = self.storage.deck_counts_by_notetype()?;
         let mut result = Vec::with_capacity(notetypes.len());
         for nt in notetypes {
             let fields = self.storage.fields_for_notetype(nt.id)?;
+            let templates = self.storage.templates_for_notetype(nt.id)?;
             let note_count = self.storage.note_count_for_notetype(nt.id)?;
+            let deck_count = deck_counts.get(&nt.id).copied().unwrap_or(0);
+            let field_summaries: Vec<FieldSummary> = fields
+                .iter()
+                .map(|f| FieldSummary {
+                    ord: f.ord,
+                    name: f.name.clone(),
+                    options: FieldOptions::default(),
+                })
+                .collect();
+            let template_summaries: Vec<TemplateSummary> = templates
+                .iter()
+                .map(|t| TemplateSummary {
+                    ord: t.ord,
+                    name: t.name.clone(),
+                    qfmt: t.qfmt.clone(),
+                    afmt: t.afmt.clone(),
+                })
+                .collect();
+            let origin = classify_notetype_origin(
+                nt.kind,
+                &field_summaries,
+                &template_summaries,
+                &nt.config_json,
+            );
             let is_image_occlusion =
                 (nt.kind == 1 && is_image_occlusion_config(&nt.config_json)).then_some(true);
             result.push(NotetypeSummary {
@@ -40,6 +78,8 @@ impl Collection {
                 is_image_occlusion,
                 field_names: fields.into_iter().map(|f| f.name).collect(),
                 note_count,
+                deck_count,
+                origin,
             });
         }
         Ok(result)
@@ -313,5 +353,172 @@ impl Collection {
             templates,
             effective_css,
         ))
+    }
+
+    /// Compile an unsaved `NotetypePreset` against `notetype_id`'s current fields
+    /// and resolve sample field values (from `note_id` if provided, otherwise
+    /// placeholders) without writing to storage.
+    pub fn prepare_preset_preview(
+        &self,
+        notetype_id: i64,
+        preset: &NotetypePreset,
+        template_ord: i64,
+        note_id: Option<i64>,
+    ) -> CoreResult<PreparedPresetPreview> {
+        let detail = self
+            .storage
+            .get_notetype_detail(notetype_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("notetype {notetype_id}")))?;
+        let compiled = compile_preset(preset, &detail.fields)?;
+        let ord = usize::try_from(template_ord)
+            .map_err(|_| CoreError::NotFound(format!("template {template_ord}")))?;
+        let template = compiled
+            .templates
+            .get(ord)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("template {template_ord}")))?;
+        let note = match note_id {
+            Some(nid) => self.storage.note_detail(nid)?,
+            None => None,
+        };
+        let is_cloze = compiled.kind == 1;
+        let cloze_slot_field = preset.slots.get("text").map(String::as_str);
+        let fields = detail
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| {
+                let val = note
+                    .as_ref()
+                    .and_then(|n| {
+                        n.fields
+                            .iter()
+                            .find(|nf| nf.name == f.name)
+                            .or_else(|| n.fields.get(idx))
+                            .map(|nf| nf.value.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        if is_cloze && (cloze_slot_field == Some(f.name.as_str()) || idx == 0) {
+                            format!("Sample {{{{c1::{}}}}} text", f.name)
+                        } else {
+                            format!("({})", f.name)
+                        }
+                    });
+                (f.name.clone(), val)
+            })
+            .collect();
+        Ok(PreparedPresetPreview {
+            notetype_name: detail.name,
+            is_cloze,
+            template,
+            css: compiled.css,
+            fields,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::collection::fake_storage::FakeStorage;
+    use crate::ipc::NotetypeOrigin;
+    use crate::model::{Field, Notetype, Template};
+    use crate::notetype_preset::DEFAULT_CARD_CSS;
+    use crate::{Collection, SystemClock};
+
+    #[test]
+    fn list_notetypes_populates_deck_count_and_origin_classification() {
+        let fs = FakeStorage::default();
+        let stock_cfg = serde_json::json!({ "css": DEFAULT_CARD_CSS }).to_string();
+        let import_cfg =
+            serde_json::json!({ "css": ".card { color: red; }", "keepsakeOrigin": "import" })
+                .to_string();
+        let legacy_import_cfg =
+            serde_json::json!({ "css": ".card {}", "originalStockKind": 1 }).to_string();
+        let user_cfg = serde_json::json!({ "css": ".card { color: navy; }" }).to_string();
+
+        *fs.notetypes_list.lock().unwrap() = vec![
+            Notetype {
+                id: 1,
+                name: "Basic".into(),
+                kind: 0,
+                mod_ms: 0,
+                usn: 0,
+                config_json: stock_cfg,
+            },
+            Notetype {
+                id: 2,
+                name: "ImportedVocab".into(),
+                kind: 0,
+                mod_ms: 0,
+                usn: 0,
+                config_json: import_cfg,
+            },
+            Notetype {
+                id: 3,
+                name: "LegacyAnkiImport".into(),
+                kind: 0,
+                mod_ms: 0,
+                usn: 0,
+                config_json: legacy_import_cfg,
+            },
+            Notetype {
+                id: 4,
+                name: "MyCustom".into(),
+                kind: 0,
+                mod_ms: 0,
+                usn: 0,
+                config_json: user_cfg,
+            },
+        ];
+
+        for id in 1..=4 {
+            fs.notetype_fields_map.lock().unwrap().insert(
+                id,
+                vec![
+                    Field {
+                        notetype_id: id,
+                        ord: 0,
+                        name: "Front".into(),
+                        config_json: "{}".into(),
+                    },
+                    Field {
+                        notetype_id: id,
+                        ord: 1,
+                        name: "Back".into(),
+                        config_json: "{}".into(),
+                    },
+                ],
+            );
+            fs.notetype_templates_map.lock().unwrap().insert(
+                id,
+                vec![Template {
+                    notetype_id: id,
+                    ord: 0,
+                    name: "Card 1".into(),
+                    qfmt: "{{Front}}".into(),
+                    afmt: "{{FrontSide}}<hr id=answer>{{Back}}".into(),
+                    config_json: "{}".into(),
+                }],
+            );
+        }
+
+        fs.notetype_note_counts.lock().unwrap().insert(1, 20);
+        fs.notetype_deck_counts.lock().unwrap().insert(1, 3);
+        fs.notetype_deck_counts.lock().unwrap().insert(2, 1);
+
+        let col = Collection::new(Box::new(fs), Arc::new(SystemClock)).unwrap();
+        let summaries = col.list_notetypes().unwrap();
+        let by_id = |id: i64| summaries.iter().find(|s| s.id == id).unwrap();
+
+        assert_eq!(by_id(1).origin, NotetypeOrigin::Builtin);
+        assert_eq!(by_id(1).deck_count, 3);
+        assert_eq!(by_id(1).note_count, 20);
+        assert_eq!(by_id(2).origin, NotetypeOrigin::Imported);
+        assert_eq!(by_id(2).deck_count, 1);
+        assert_eq!(by_id(3).origin, NotetypeOrigin::Imported);
+        assert_eq!(by_id(4).origin, NotetypeOrigin::User);
+        assert_eq!(by_id(4).deck_count, 0);
     }
 }

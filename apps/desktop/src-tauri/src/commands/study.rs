@@ -89,6 +89,7 @@ pub fn build_card_preview(collection: &Collection, card_id: i64) -> IpcResult<Ca
     let rendered = render_card_faces(&card.render)?;
     Ok(CardPreviewDto {
         card_id,
+        deck_id: Some(card.deck_id),
         question: rendered.question,
         answer: rendered.answer,
         css: card.render.css,

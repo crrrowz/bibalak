@@ -38,16 +38,16 @@ Rust crates and production npm packages bundled with Bibalak keep their own lice
 
 | Crate | Version | License |
 | --- | --- | --- |
-| `desktop` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-ai` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-ankifmt` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-core` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-db` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-media` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-plugin` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-render` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-scheduler` | `1.1.1` | `AGPL-3.0-or-later` |
-| `bibalak-search` | `1.1.1` | `AGPL-3.0-or-later` |
+| `desktop` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-ai` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-ankifmt` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-core` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-db` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-media` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-plugin` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-render` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-scheduler` | `1.2.0` | `AGPL-3.0-or-later` |
+| `bibalak-search` | `1.2.0` | `AGPL-3.0-or-later` |
 
 ````text
 GNU AFFERO GENERAL PUBLIC LICENSE
@@ -10186,6 +10186,17 @@ the following restrictions:
 
 | Package | Version | License |
 | --- | --- | --- |
+| `@codemirror/autocomplete` | `6.20.4` | `MIT` |
+| `@codemirror/commands` | `6.11.2` | `MIT` |
+| `@codemirror/lang-css` | `6.3.1` | `MIT` |
+| `@codemirror/lang-html` | `6.4.12` | `MIT` |
+| `@codemirror/lang-javascript` | `6.2.5` | `MIT` |
+| `@codemirror/language` | `6.13.1` | `MIT` |
+| `@codemirror/lint` | `6.9.8` | `MIT` |
+| `@codemirror/search` | `6.7.3` | `MIT` |
+| `@codemirror/state` | `6.7.6` | `MIT` |
+| `@codemirror/streamparser` | `6.0.0` | `MIT` |
+| `@codemirror/view` | `6.44.2` | `MIT` |
 | `@floating-ui/core` | `1.8.0` | `MIT` |
 | `@floating-ui/dom` | `1.8.0` | `MIT` |
 | `@floating-ui/utils` | `0.2.12` | `MIT` |
@@ -10194,6 +10205,13 @@ the following restrictions:
 | `@fontsource-variable/literata` | `5.3.0` | `OFL-1.1` |
 | `@fontsource/amiri` | `5.3.0` | `OFL-1.1` |
 | `@fontsource/ibm-plex-sans-arabic` | `5.2.8` | `OFL-1.1` |
+| `@lezer/common` | `1.5.7` | `MIT` |
+| `@lezer/css` | `1.3.9` | `MIT` |
+| `@lezer/highlight` | `1.2.5` | `MIT` |
+| `@lezer/html` | `1.3.13` | `MIT` |
+| `@lezer/javascript` | `1.5.7` | `MIT` |
+| `@lezer/lr` | `1.4.13` | `MIT` |
+| `@marijn/find-cluster-break` | `1.0.4` | `MIT` |
 | `@radix-ui/primitive` | `1.1.4` | `MIT` |
 | `@radix-ui/react-compose-refs` | `1.1.3` | `MIT` |
 | `@radix-ui/react-context` | `1.1.4` | `MIT` |
@@ -10282,6 +10300,7 @@ the following restrictions:
 | `cmdk` | `1.1.1` | `MIT` |
 | `commander` | `15.1.0` | `MIT` |
 | `cookie-es` | `3.1.1` | `MIT` |
+| `crelt` | `1.0.7` | `MIT` |
 | `csstype` | `3.2.3` | `MIT` |
 | `d3-array` | `3.2.4` | `ISC` |
 | `d3-color` | `3.1.0` | `ISC` |
@@ -10338,6 +10357,7 @@ the following restrictions:
 | `scheduler` | `0.27.0` | `MIT` |
 | `seroval` | `1.8.1` | `MIT` |
 | `seroval-plugins` | `1.8.0` | `MIT` |
+| `style-mod` | `4.1.5` | `MIT` |
 | `tailwind-merge` | `3.6.0` | `MIT` |
 | `tiny-invariant` | `1.3.3` | `MIT` |
 | `tslib` | `2.8.1` | `0BSD` |
@@ -10751,6 +10771,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
+##### MIT — `@codemirror/autocomplete@6.20.4`, `@codemirror/commands@6.11.2`, `@codemirror/lang-css@6.3.1`, `@codemirror/lang-html@6.4.12`, `@codemirror/lang-javascript@6.2.5`, `@codemirror/language@6.13.1`, `@codemirror/lint@6.9.8`, `@codemirror/search@6.7.3`, `@codemirror/state@6.7.6`, `@codemirror/streamparser@6.0.0`, `@codemirror/view@6.44.2`
+
+````text
+MIT License
+
+Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+````
+
 ##### MIT — `@floating-ui/core@1.8.0`, `@floating-ui/dom@1.8.0`, `@floating-ui/utils@0.2.12`
 
 ````text
@@ -10774,6 +10820,58 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+````
+
+##### MIT — `@lezer/common@1.5.7`, `@lezer/css@1.3.9`, `@lezer/highlight@1.2.5`, `@lezer/html@1.3.13`, `@lezer/javascript@1.5.7`, `@lezer/lr@1.4.13`
+
+````text
+MIT License
+
+Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+````
+
+##### MIT — `@marijn/find-cluster-break@1.0.4`
+
+````text
+MIT License
+
+Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ````
 
 ##### MIT — `@radix-ui/primitive@1.1.4`, `@radix-ui/react-compose-refs@1.1.3`, `@radix-ui/react-context@1.1.4`, `@radix-ui/react-dialog@1.1.17`, `@radix-ui/react-dismissable-layer@1.1.13`, `@radix-ui/react-focus-guards@1.1.4`, `@radix-ui/react-focus-scope@1.1.10`, `@radix-ui/react-id@1.1.2`, `@radix-ui/react-portal@1.1.12`, `@radix-ui/react-presence@1.1.6`, `@radix-ui/react-primitive@2.1.6`, `@radix-ui/react-slot@1.3.0`, `@radix-ui/react-use-callback-ref@1.1.2`, `@radix-ui/react-use-controllable-state@1.2.3`, `@radix-ui/react-use-effect-event@0.0.3`, `@radix-ui/react-use-escape-keydown@1.1.2`, `@radix-ui/react-use-layout-effect@1.1.2`
@@ -11108,6 +11206,30 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+````
+
+##### MIT — `crelt@1.0.7`
+
+````text
+Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ````
 
 ##### MIT — `csstype@3.2.3`
@@ -11653,6 +11775,30 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+````
+
+##### MIT — `style-mod@4.1.5`
+
+````text
+Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ````
 
 ##### MIT — `tailwind-merge@3.6.0`

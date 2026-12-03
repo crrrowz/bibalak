@@ -3,4 +3,4 @@
 /**
  * Rendered question + answer HTML for the template preview pane.
  */
-export type RenderedPreview = { question: string, answer: string, };
+export type RenderedPreview = { question: string, answer: string, css?: string, };

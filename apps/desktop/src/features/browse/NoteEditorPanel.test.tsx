@@ -116,6 +116,8 @@ describe("16j shared toolbar in Browse NoteEditorPanel & QuickAddScreen", () => 
         kind: 0n,
         field_names: ["Front", "Back", "Extra"],
         note_count: 1,
+        deck_count: 1,
+        origin: "user",
       },
     ]);
     vi.spyOn(ipc, "listDecks").mockResolvedValue([

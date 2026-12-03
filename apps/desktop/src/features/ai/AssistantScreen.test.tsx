@@ -109,7 +109,7 @@ describe("AssistantScreen (AI0 / OT-13 / U8)", () => {
     expect(mockNavigate).toHaveBeenCalledWith("/assistant/generate");
 
     await user.click(coachBtn);
-    expect(mockNavigate).toHaveBeenCalledWith("/stats");
+    expect(mockNavigate).toHaveBeenCalledWith("/progress", { tab: "all" });
   });
 
   it("OT-13: lists 'Also available while you study' in-screen helpers", async () => {

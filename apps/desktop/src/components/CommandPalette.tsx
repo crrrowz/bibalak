@@ -71,9 +71,9 @@ export function CommandPalette() {
 
   const close = () => setOpen(false);
 
-  const go = (to: string) => {
+  const go = (to: string, search?: Record<string, unknown>) => {
     close();
-    void navigate({ to });
+    void navigate(search ? { to, search: search as never } : { to });
   };
 
   const itemClass =
@@ -119,8 +119,17 @@ export function CommandPalette() {
                 <BookType /> {t("palette.noteTypes")}
               </Command.Item>
             )}
-            <Command.Item className={itemClass} onSelect={() => go("/stats")}>
-              <BarChart3 /> {t("palette.statistics")}
+            <Command.Item className={itemClass} onSelect={() => go("/progress")}>
+              <BarChart3 /> {t("palette.progress")}
+            </Command.Item>
+            <Command.Item className={itemClass} onSelect={() => go("/progress", { tab: "today" })}>
+              <BarChart3 /> {t("palette.progressToday")}
+            </Command.Item>
+            <Command.Item className={itemClass} onSelect={() => go("/progress", { tab: "month" })}>
+              <BarChart3 /> {t("palette.progressMonth")}
+            </Command.Item>
+            <Command.Item className={itemClass} onSelect={() => go("/progress", { tab: "all" })}>
+              <BarChart3 /> {t("palette.progressAll")}
             </Command.Item>
             <Command.Item className={itemClass} onSelect={() => go("/assistant")}>
               <Sparkles /> {t("nav.assistant")}

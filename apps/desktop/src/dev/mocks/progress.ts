@@ -2,9 +2,45 @@ import type {
   DeckProgress,
   ProgressDay,
   ProgressSummaryDto,
+  ProgressWindowDto,
   StudyDay,
+  WeekDayPointDto,
   YesterdaySummaryDto,
 } from "@bibalak/ipc-types";
+
+export const PREVIEW_TODAY_INDEX = 365;
+
+export const PREVIEW_TODAY_STATS = {
+  day_index: PREVIEW_TODAY_INDEX,
+  reviews: 15,
+  passed_reviews: 13,
+  time_ms: 384_000,
+  minutes: 6.4,
+  new_cards_learned: 5,
+  tasks_completed: 2,
+  habits_completed: 1,
+  xp: 45,
+  xp_reviews: 15,
+  xp_tasks: 20,
+  xp_habits: 10,
+  gold_cents: 375,
+  answer_buttons: [2, 2, 9, 2] as [number, number, number, number],
+} as const;
+
+export const PREVIEW_YESTERDAY_STATS = {
+  day_index: PREVIEW_TODAY_INDEX - 1,
+  reviews: 32,
+  passed_reviews: 29,
+  time_ms: 852_000,
+  minutes: 14.2,
+  new_cards_learned: 8,
+  tasks_completed: 3,
+  habits_completed: 2,
+  xp: 140,
+  study_xp: 90,
+  gold_cents: 1300,
+  study_gold_cents: 800,
+} as const;
 
 export const mockProgressDefault: ProgressSummaryDto = {
   level: 4,
@@ -12,9 +48,9 @@ export const mockProgressDefault: ProgressSummaryDto = {
   xp_to_next_level: 250,
   total_xp: 570,
   gold_cents: 4750,
-  today_xp: 45,
-  today_gold_cents: 375,
-  tasks_rewarded_today: 2,
+  today_xp: PREVIEW_TODAY_STATS.xp,
+  today_gold_cents: PREVIEW_TODAY_STATS.gold_cents,
+  tasks_rewarded_today: PREVIEW_TODAY_STATS.tasks_completed,
   task_reward_daily_cap: 10,
 };
 
@@ -24,9 +60,9 @@ export const mockProgressScholar: ProgressSummaryDto = {
   xp_to_next_level: 300,
   total_xp: 780,
   gold_cents: 4750,
-  today_xp: 45,
-  today_gold_cents: 375,
-  tasks_rewarded_today: 2,
+  today_xp: PREVIEW_TODAY_STATS.xp,
+  today_gold_cents: PREVIEW_TODAY_STATS.gold_cents,
+  tasks_rewarded_today: PREVIEW_TODAY_STATS.tasks_completed,
   task_reward_daily_cap: 10,
 };
 
@@ -145,26 +181,26 @@ export const mockProgressByDeckScholar: DeckProgress[] = [
 
 export const mockStudyDaysScholar: StudyDay[] = [
   {
-    day: 365,
+    day: PREVIEW_TODAY_STATS.day_index,
     date: recentIsoDate(0),
-    reviews: 15,
-    minutes: 6.4,
+    reviews: PREVIEW_TODAY_STATS.reviews,
+    minutes: PREVIEW_TODAY_STATS.minutes,
     deck_ids: [2],
-    xp: 45,
-    gold_cents: 375,
-    tasks_completed: 2,
-    habits_completed: 1,
+    xp: PREVIEW_TODAY_STATS.xp,
+    gold_cents: PREVIEW_TODAY_STATS.gold_cents,
+    tasks_completed: PREVIEW_TODAY_STATS.tasks_completed,
+    habits_completed: PREVIEW_TODAY_STATS.habits_completed,
   },
   {
-    day: 364,
+    day: PREVIEW_YESTERDAY_STATS.day_index,
     date: recentIsoDate(1),
-    reviews: 32,
-    minutes: 14.2,
+    reviews: PREVIEW_YESTERDAY_STATS.reviews,
+    minutes: PREVIEW_YESTERDAY_STATS.minutes,
     deck_ids: [2, 4],
-    xp: 90,
-    gold_cents: 800,
-    tasks_completed: 3,
-    habits_completed: 2,
+    xp: PREVIEW_YESTERDAY_STATS.study_xp,
+    gold_cents: PREVIEW_YESTERDAY_STATS.study_gold_cents,
+    tasks_completed: PREVIEW_YESTERDAY_STATS.tasks_completed,
+    habits_completed: PREVIEW_YESTERDAY_STATS.habits_completed,
   },
   {
     day: 363,
@@ -231,14 +267,143 @@ function isScholarPreset(): boolean {
 let yesterdayDismissedDay = 0;
 
 export const mockYesterdaySummary: YesterdaySummaryDto = {
-  day: 364,
+  day: PREVIEW_YESTERDAY_STATS.day_index,
   date: recentIsoDate(1),
-  reviews: 32,
-  tasks_completed: 3,
-  habits_completed: 2,
-  xp: 140,
-  gold_cents: 1300,
+  reviews: PREVIEW_YESTERDAY_STATS.reviews,
+  tasks_completed: PREVIEW_YESTERDAY_STATS.tasks_completed,
+  habits_completed: PREVIEW_YESTERDAY_STATS.habits_completed,
+  xp: PREVIEW_YESTERDAY_STATS.xp,
+  gold_cents: PREVIEW_YESTERDAY_STATS.gold_cents,
 };
+
+function buildMockProgressWindow(deckId?: number | null): ProgressWindowDto {
+  const scale = deckId == null ? 1 : deckId === 2 ? 0.6 : 0.2;
+  const scaleCount = (n: number) => (scale === 1 ? n : Math.round(n * scale));
+  const weekStartDay = PREVIEW_TODAY_INDEX - 3;
+  const weekEndDay = PREVIEW_TODAY_INDEX + 3;
+
+  const baseDays: WeekDayPointDto[] = [
+    {
+      day_index: weekStartDay,
+      date: recentIsoDate(3),
+      reviews: scaleCount(25),
+      passed_reviews: scaleCount(22),
+      time_ms: scaleCount(630_000),
+      new_cards_learned: scaleCount(6),
+      tasks_completed: 2,
+      habits_completed: 1,
+      xp: scale === 1 ? 85 : scaleCount(55) + 30,
+    },
+    {
+      day_index: weekStartDay + 1,
+      date: recentIsoDate(2),
+      reviews: scaleCount(20),
+      passed_reviews: scaleCount(18),
+      time_ms: scaleCount(510_000),
+      new_cards_learned: scaleCount(5),
+      tasks_completed: 1,
+      habits_completed: 2,
+      xp: scale === 1 ? 75 : scaleCount(45) + 30,
+    },
+    {
+      day_index: PREVIEW_YESTERDAY_STATS.day_index,
+      date: recentIsoDate(1),
+      reviews: scaleCount(PREVIEW_YESTERDAY_STATS.reviews),
+      passed_reviews: scaleCount(PREVIEW_YESTERDAY_STATS.passed_reviews),
+      time_ms: scaleCount(PREVIEW_YESTERDAY_STATS.time_ms),
+      new_cards_learned: scaleCount(PREVIEW_YESTERDAY_STATS.new_cards_learned),
+      tasks_completed: PREVIEW_YESTERDAY_STATS.tasks_completed,
+      habits_completed: PREVIEW_YESTERDAY_STATS.habits_completed,
+      xp: scale === 1 ? PREVIEW_YESTERDAY_STATS.xp : scaleCount(90) + 50,
+    },
+    {
+      day_index: PREVIEW_TODAY_STATS.day_index,
+      date: recentIsoDate(0),
+      reviews: scaleCount(PREVIEW_TODAY_STATS.reviews),
+      passed_reviews: scaleCount(PREVIEW_TODAY_STATS.passed_reviews),
+      time_ms: scaleCount(PREVIEW_TODAY_STATS.time_ms),
+      new_cards_learned: scaleCount(PREVIEW_TODAY_STATS.new_cards_learned),
+      tasks_completed: PREVIEW_TODAY_STATS.tasks_completed,
+      habits_completed: PREVIEW_TODAY_STATS.habits_completed,
+      xp:
+        scale === 1
+          ? PREVIEW_TODAY_STATS.xp
+          : scaleCount(PREVIEW_TODAY_STATS.xp_reviews) +
+            PREVIEW_TODAY_STATS.xp_tasks +
+            PREVIEW_TODAY_STATS.xp_habits,
+    },
+    {
+      day_index: weekStartDay + 4,
+      date: recentIsoDate(-1),
+      reviews: 0,
+      passed_reviews: 0,
+      time_ms: 0,
+      new_cards_learned: 0,
+      tasks_completed: 0,
+      habits_completed: 0,
+      xp: 0,
+    },
+    {
+      day_index: weekStartDay + 5,
+      date: recentIsoDate(-2),
+      reviews: 0,
+      passed_reviews: 0,
+      time_ms: 0,
+      new_cards_learned: 0,
+      tasks_completed: 0,
+      habits_completed: 0,
+      xp: 0,
+    },
+    {
+      day_index: weekEndDay,
+      date: recentIsoDate(-3),
+      reviews: 0,
+      passed_reviews: 0,
+      time_ms: 0,
+      new_cards_learned: 0,
+      tasks_completed: 0,
+      habits_completed: 0,
+      xp: 0,
+    },
+  ];
+
+  const todayPoint = baseDays[3]!;
+  const todayButtons: [number, number, number, number] = [
+    scaleCount(PREVIEW_TODAY_STATS.answer_buttons[0]),
+    scaleCount(PREVIEW_TODAY_STATS.answer_buttons[1]),
+    scaleCount(PREVIEW_TODAY_STATS.answer_buttons[2]),
+    scaleCount(PREVIEW_TODAY_STATS.answer_buttons[3]),
+  ];
+  const weekReviews = baseDays.reduce((s, d) => s + d.reviews, 0);
+  const weekPassed = baseDays.reduce((s, d) => s + d.passed_reviews, 0);
+
+  return {
+    today: {
+      day_index: todayPoint.day_index,
+      date: todayPoint.date,
+      reviews: todayPoint.reviews,
+      passed_reviews: todayPoint.passed_reviews,
+      accuracy_pct:
+        todayPoint.reviews > 0 ? (todayPoint.passed_reviews / todayPoint.reviews) * 100 : null,
+      time_ms: todayPoint.time_ms,
+      new_cards_learned: todayPoint.new_cards_learned,
+      tasks_completed: todayPoint.tasks_completed,
+      habits_completed: todayPoint.habits_completed,
+      xp_reviews: scaleCount(PREVIEW_TODAY_STATS.xp_reviews),
+      xp_tasks: PREVIEW_TODAY_STATS.xp_tasks,
+      xp_habits: PREVIEW_TODAY_STATS.xp_habits,
+      answer_buttons: todayButtons,
+    },
+    week_start_day: weekStartDay,
+    week_end_day: weekEndDay,
+    week_days: baseDays,
+    week_reviews: weekReviews,
+    week_accuracy_pct: weekReviews > 0 ? (weekPassed / weekReviews) * 100 : null,
+    week_time_ms: baseDays.reduce((s, d) => s + d.time_ms, 0),
+    week_new_cards: baseDays.reduce((s, d) => s + d.new_cards_learned, 0),
+    week_active_days: baseDays.filter((d) => d.reviews > 0).length,
+  };
+}
 
 export const progressMocks: Record<string, unknown> = {
   progress_summary: (): ProgressSummaryDto =>
@@ -251,10 +416,12 @@ export const progressMocks: Record<string, unknown> = {
   },
   progress_by_deck: (): DeckProgress[] => mockProgressByDeckScholar,
   yesterday_summary: (): YesterdaySummaryDto | null =>
-    yesterdayDismissedDay >= 365 ? null : mockYesterdaySummary,
+    yesterdayDismissedDay >= PREVIEW_TODAY_INDEX ? null : mockYesterdaySummary,
   dismiss_yesterday_summary: (args?: { day?: number }): void => {
     if (typeof args?.day === "number") {
       yesterdayDismissedDay = Math.max(yesterdayDismissedDay, args.day);
     }
   },
+  get_progress_window: (args?: { deckId?: number | null }): ProgressWindowDto =>
+    buildMockProgressWindow(args?.deckId ?? null),
 };

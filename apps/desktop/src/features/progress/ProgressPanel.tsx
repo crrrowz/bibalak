@@ -110,11 +110,11 @@ export function ProgressPanel({ variant = "compact", className }: ProgressPanelP
             <span className="tnum">{formatCurrency(data.today_gold_cents, "scholar")}</span>
           </span>
           <a
-            href="/transcript"
+            href="/progress?tab=transcript"
             onClick={(e) => {
               if (navigate) {
                 e.preventDefault();
-                navigate("/transcript");
+                navigate("/progress", { tab: "transcript" });
               }
             }}
             className="inline-flex items-center gap-1 rounded-sm font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -180,11 +180,11 @@ export function ProgressPanel({ variant = "compact", className }: ProgressPanelP
               )}
               {style === "scholar" && (
                 <a
-                  href="/transcript"
+                  href="/progress?tab=transcript"
                   onClick={(e) => {
                     if (navigate) {
                       e.preventDefault();
-                      navigate("/transcript");
+                      navigate("/progress", { tab: "transcript" });
                     }
                   }}
                   className="inline-flex items-center gap-1 rounded-sm font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

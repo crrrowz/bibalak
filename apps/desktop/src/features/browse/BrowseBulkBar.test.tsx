@@ -257,4 +257,18 @@ describe("BrowseBulkBar (OT-05)", () => {
     await user.click(item);
     expect(onCheckQuality).toHaveBeenCalledTimes(1);
   });
+
+  it("FEAT-POSTPONE-2: opens Postpone panel from More menu and passes timed targets", async () => {
+    const user = userEvent.setup();
+    const onPostpone = vi.fn();
+    render(<StatefulBulkBar onPostpone={onPostpone} />);
+
+    await user.click(screen.getByRole("button", { name: /^More$/i }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Postpone$/i }));
+
+    expect(screen.getByRole("button", { name: /Tomorrow/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /1 min/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /10 min/i }));
+    expect(onPostpone).toHaveBeenCalledWith({ kind: "minutes", minutes: 10 });
+  });
 });

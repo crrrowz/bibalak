@@ -27,8 +27,18 @@ describe("ChangeNotetypeDialog card impact & confirmation (A2-06)", () => {
         kind: 0n,
         field_names: ["Front", "Back"],
         note_count: 3,
+        deck_count: 1,
+        origin: "builtin",
       },
-      { id: 2, name: "Cloze", kind: 1n, field_names: ["Text", "Extra"], note_count: 1 },
+      {
+        id: 2,
+        name: "Cloze",
+        kind: 1n,
+        field_names: ["Text", "Extra"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "getNotetype").mockImplementation(async (id) => {
       if (id === 1) {

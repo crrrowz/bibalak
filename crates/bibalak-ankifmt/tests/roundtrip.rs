@@ -391,6 +391,7 @@ fn export_then_reimport_round_trip_keeps_calendar_dates() {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![Notetype {
             id: 10,
@@ -547,6 +548,7 @@ fn round_trips_field_options_and_sort_field_through_apkg() {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![Notetype {
             id: 10,
@@ -1084,6 +1086,7 @@ fn a2_03_apkg_round_trip_preserves_fsrs_memory_state() {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![Notetype {
             id: 10,
@@ -1463,4 +1466,278 @@ fn a2_38_apkg_writer_deflates_sqlite_and_compressible_media() {
         zip.by_name("1").unwrap().compression(),
         zip::CompressionMethod::Deflated
     );
+}
+
+#[test]
+fn f14_manual_and_sibling_bury_roundtrip_match_anki_queue_codes() {
+    use bibalak_core::model::Algorithm;
+    use bibalak_core::ports::{SchedulerSet, TestClock};
+    use bibalak_core::scheduling::{AnswerOutcome, CardPhase, CardState, Interval, SchedContext};
+    use bibalak_core::{Collection, Rating};
+    use bibalak_db::SqliteStorage;
+    use std::sync::Arc;
+
+    struct StubSchedulerSet;
+    impl SchedulerSet for StubSchedulerSet {
+        fn answer(
+            &self,
+            _algorithm: Algorithm,
+            state: &CardState,
+            _rating: Rating,
+            _ctx: &SchedContext,
+        ) -> AnswerOutcome {
+            let mut next = *state;
+            next.phase = CardPhase::Review;
+            next.interval_days = 1;
+            next.reps += 1;
+            AnswerOutcome {
+                next,
+                interval: Interval::Days(1),
+            }
+        }
+        fn fuzz_days(&self, days: u32, _card_id: i64) -> u32 {
+            days
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = SqliteStorage::open_in_memory().unwrap();
+    let clock = Arc::new(TestClock::new(1_794_830_400_000));
+    let c = Collection::new(Box::new(s), clock)
+        .unwrap()
+        .with_scheduler_set(Arc::new(StubSchedulerSet));
+    let d = c.create_deck("F14Deck").unwrap();
+    // Basic (and reversed card) = stock 1 -> answering card 0 buries sibling card 1 (-2).
+    let nt = c.add_stock_notetype(1).unwrap();
+    c.add_note(nt.id, d.id, &["One".into(), "A1".into()], &[])
+        .unwrap();
+    c.add_note(nt.id, d.id, &["Two".into(), "A2".into()], &[])
+        .unwrap();
+    let ids = c.deck_card_ids(d.id, false).unwrap();
+
+    // Answer card 0 -> sibling card 1 becomes SchedBuried (-2)
+    c.answer_card(ids[0], Rating::Good, 400).unwrap();
+    assert_eq!(c.storage().card_queue(ids[1]).unwrap(), Some(-2));
+
+    // Manually bury card 2 -> UserBuried (-3)
+    c.bury_cards(&[ids[2]]).unwrap();
+    assert_eq!(c.storage().card_queue(ids[2]).unwrap(), Some(-3));
+
+    // Snooze card 3 -> remains active queue (0) in .apkg export (card_snooze excluded)
+    c.postpone_cards(
+        &[ids[3]],
+        bibalak_core::ipc::PostponeTarget::Minutes { minutes: 15 },
+    )
+    .unwrap();
+    assert_eq!(c.storage().card_queue(ids[3]).unwrap(), Some(0));
+
+    let model = c.dump_collection().unwrap();
+    let apkg = dir.path().join("f14.apkg");
+    bibalak_ankifmt::write_apkg(&model, &apkg, None).unwrap();
+
+    let (reimported, _) = read_package(&apkg, None).unwrap();
+    let mut queues: Vec<i64> = reimported.cards.iter().map(|card| card.queue).collect();
+    queues.sort_unstable();
+    assert!(
+        queues.contains(&-3),
+        "manual bury must export as Anki UserBuried (-3)"
+    );
+    assert!(
+        queues.contains(&-2),
+        "sibling bury must export as Anki SchedBuried (-2)"
+    );
+}
+
+#[test]
+fn sri_flag_roundtrips_remote_images_flag_and_note_html_verbatim() {
+    use bibalak_core::model::{apply_remote_images_flag, parse_remote_images_flag, Deck};
+    use bibalak_core::Collection;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Box::new(SqliteStorage::open_in_memory().unwrap());
+    let c = Collection::new(storage, Arc::new(FixedClock(1_700_000_000_000))).unwrap();
+
+    let unasked = c.create_deck("UnaskedDeck").unwrap();
+    let allowed = c.create_deck("AllowedDeck").unwrap();
+    let blocked = c.create_deck("BlockedDeck").unwrap();
+    c.set_deck_remote_images(allowed.id, Some(true)).unwrap();
+    c.set_deck_remote_images(blocked.id, Some(false)).unwrap();
+
+    let nt = c.add_stock_notetype(0).unwrap();
+    let html_front = r#"Look: <img src="https://example.com/x.png" alt='remote'>"#;
+    c.add_note(nt.id, unasked.id, &[html_front.into(), "Back".into()], &[])
+        .unwrap();
+    c.add_note(nt.id, allowed.id, &[html_front.into(), "Back".into()], &[])
+        .unwrap();
+    c.add_note(nt.id, blocked.id, &[html_front.into(), "Back".into()], &[])
+        .unwrap();
+
+    let model = c.dump_collection().unwrap();
+    let apkg1 = dir.path().join("remote_flag_1.apkg");
+    let apkg2 = dir.path().join("remote_flag_2.apkg");
+    bibalak_ankifmt::write_apkg(&model, &apkg1, None).unwrap();
+
+    let (reimported, _) = read_package(&apkg1, None).unwrap();
+    let by_name: std::collections::HashMap<&str, &Deck> = reimported
+        .decks
+        .iter()
+        .map(|d| (d.name.as_str(), d))
+        .collect();
+    assert_eq!(
+        parse_remote_images_flag(&by_name["UnaskedDeck"].common_json),
+        None
+    );
+    // invariant: importing an .apkg must never grant remote images (`true` drops to `None`).
+    assert_eq!(
+        parse_remote_images_flag(&by_name["AllowedDeck"].common_json),
+        None
+    );
+    assert_eq!(
+        parse_remote_images_flag(&by_name["BlockedDeck"].common_json),
+        Some(false)
+    );
+    assert!(reimported.notes.iter().all(|n| n.fields[0] == html_front));
+
+    // Importing into a fresh collection keeps `false` and treats `true` as not asked (`None`),
+    // while preserving note HTML verbatim.
+    let storage2 = Box::new(SqliteStorage::open_in_memory().unwrap());
+    let c2 = Collection::new(storage2, Arc::new(FixedClock(1_700_000_000_000))).unwrap();
+    c2.import(&reimported).unwrap();
+    let decks2 = c2.list_decks().unwrap();
+    let d_unasked = decks2.iter().find(|d| d.name == "UnaskedDeck").unwrap();
+    let d_allowed = decks2.iter().find(|d| d.name == "AllowedDeck").unwrap();
+    let d_blocked = decks2.iter().find(|d| d.name == "BlockedDeck").unwrap();
+    assert_eq!(parse_remote_images_flag(&d_unasked.common_json), None);
+    assert_eq!(parse_remote_images_flag(&d_allowed.common_json), None);
+    assert_eq!(
+        parse_remote_images_flag(&d_blocked.common_json),
+        Some(false)
+    );
+
+    // Unasked deck export omits keepsakeRemoteImages so export is byte-identical before and after.
+    let mut clean_model = c2.dump_collection().unwrap();
+    for d in &mut clean_model.decks {
+        if d.name == "UnaskedDeck" {
+            d.common_json = apply_remote_images_flag(&d.common_json, None);
+        }
+    }
+    bibalak_ankifmt::write_apkg(&clean_model, &apkg2, None).unwrap();
+    let (reimported2, _) = read_package(&apkg2, None).unwrap();
+    assert!(reimported2.notes.iter().all(|n| n.fields[0] == html_front));
+
+    // Toggling keepsakeRemoteImages on an unasked deck and resetting it back to None
+    // produces a byte-identical .apkg export (including raw note HTML).
+    let apkg3 = dir.path().join("remote_flag_3.apkg");
+    let mut toggled_and_reset = clean_model.clone();
+    for d in &mut toggled_and_reset.decks {
+        if d.name == "UnaskedDeck" {
+            let blocked_json = apply_remote_images_flag(&d.common_json, Some(false));
+            d.common_json = apply_remote_images_flag(&blocked_json, None);
+        }
+    }
+    bibalak_ankifmt::write_apkg(&toggled_and_reset, &apkg3, None).unwrap();
+    assert_eq!(
+        std::fs::read(&apkg2).unwrap(),
+        std::fs::read(&apkg3).unwrap(),
+        "clearing keepsakeRemoteImages must restore byte-identical .apkg output"
+    );
+}
+
+#[test]
+fn sri_import_crafted_apkg_with_remote_images_true_imports_as_not_asked() {
+    use bibalak_core::model::{parse_remote_images_flag, Deck};
+    use bibalak_core::Collection;
+    use std::io::Write;
+    use std::sync::Arc;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("crafted.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER, mod INTEGER, scm INTEGER, ver INTEGER,
+                dty INTEGER, usn INTEGER, ls INTEGER, conf TEXT, models TEXT, decks TEXT, dconf TEXT, tags TEXT);
+            CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, mod INTEGER, usn INTEGER,
+                tags TEXT, flds TEXT, sfld TEXT, csum INTEGER, flags INTEGER, data TEXT);
+            CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, ord INTEGER, mod INTEGER,
+                usn INTEGER, type INTEGER, queue INTEGER, due INTEGER, ivl INTEGER, factor INTEGER,
+                reps INTEGER, lapses INTEGER, left INTEGER, odue INTEGER, odid INTEGER, flags INTEGER, data TEXT);
+            CREATE TABLE revlog (id INTEGER PRIMARY KEY, cid INTEGER, usn INTEGER, ease INTEGER, ivl INTEGER,
+                lastIvl INTEGER, factor INTEGER, time INTEGER, type INTEGER);
+            "#,
+        )
+        .unwrap();
+        let models = serde_json::json!({
+            "1": {
+                "id": 1, "name": "Basic", "type": 0, "css": "",
+                "flds": [{"name": "Front", "ord": 0}, {"name": "Back", "ord": 1}],
+                "tmpls": [{"name": "Card 1", "ord": 0, "qfmt": "{{Front}}", "afmt": "{{Back}}"}]
+            }
+        })
+        .to_string();
+        let decks = serde_json::json!({
+            "10": {"id": 10, "name": "CraftedAllowDeck", "conf": 1, "keepsakeRemoteImages": true},
+            "20": {"id": 20, "name": "CraftedBlockDeck", "conf": 1, "keepsakeRemoteImages": false}
+        })
+        .to_string();
+        let dconf = serde_json::json!({"1": {"id": 1, "name": "Default"}}).to_string();
+        conn.execute(
+            "INSERT INTO col (id, crt, mod, scm, ver, dty, usn, ls, conf, models, decks, dconf, tags)
+             VALUES (1, 1700000000, 1700000000, 1700000000, 11, 0, 0, 0, '{}', ?1, ?2, ?3, '{}')",
+            rusqlite::params![models, decks, dconf],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO notes (id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, data)
+             VALUES (100, 'guid-crafted', 1, 1700000000, -1, '', '<img src=\"https://evil.example/p.png\">\x1fBack', 'Front', 0, 0, '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cards VALUES (1000, 100, 10, 0, 1700000000, -1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, '')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let apkg_path = dir.path().join("crafted_remote_true.apkg");
+    {
+        let sqlite_bytes = std::fs::read(&db_path).unwrap();
+        let file = std::fs::File::create(&apkg_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("collection.anki2", opts).unwrap();
+        zip.write_all(&sqlite_bytes).unwrap();
+        zip.start_file("media", opts).unwrap();
+        zip.write_all(b"{}").unwrap();
+        zip.finish().unwrap();
+    }
+
+    let (model, _) = read_package(&apkg_path, None).unwrap();
+    let by_name: std::collections::HashMap<&str, &Deck> =
+        model.decks.iter().map(|d| (d.name.as_str(), d)).collect();
+    assert_eq!(
+        parse_remote_images_flag(&by_name["CraftedAllowDeck"].common_json),
+        None,
+        "crafted .apkg with keepsakeRemoteImages:true must import as not asked (None)"
+    );
+    assert_eq!(
+        parse_remote_images_flag(&by_name["CraftedBlockDeck"].common_json),
+        Some(false)
+    );
+
+    let storage = Box::new(SqliteStorage::open_in_memory().unwrap());
+    let col = Collection::new(storage, Arc::new(FixedClock(1_700_000_000_000))).unwrap();
+    col.import(&model).unwrap();
+    let summaries = col.list_deck_summaries().unwrap();
+    let crafted_summary = summaries
+        .iter()
+        .find(|d| d.name == "CraftedAllowDeck")
+        .unwrap();
+    assert_eq!(crafted_summary.remote_images, None);
+    assert_eq!(crafted_summary.effective_remote_images, None);
 }

@@ -21,7 +21,7 @@ use bibalak_core::progress::{
     created_epoch_day, day_index_for_ms, ledger_id, parse_ledger_source_key, ParsedSourceKey,
     MS_PER_DAY,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::game::{
     active_ledger_days, freeze_tokens_held, frozen_study_days, upsert_freeze_entry_tx,
@@ -684,7 +684,7 @@ fn eval_quest_completed_bounded(
 }
 
 fn upsert_motivation_ledger_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     source_key: &str,
     gold_cents: i64,
@@ -725,7 +725,7 @@ fn upsert_motivation_ledger_tx(
 }
 
 fn soft_revoke_motivation_ledger_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     source_key: &str,
     now_ms: i64,
@@ -769,7 +769,7 @@ pub fn get_motivation_state(
     now_ms: i64,
     allow_auto_freeze: bool,
 ) -> CoreResult<MotivationStateDto> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let mut settings = ensure_motivation_settings_tx(&tx, user_id, now_ms)?;
     let active_days =
         active_ledger_days(&tx, user_id, tz_offset_minutes, rollover_hour, created_ms)?;
@@ -906,7 +906,7 @@ pub fn reconcile_motivation(
     now_ms: i64,
     allow_comeback_revoke: bool,
 ) -> CoreResult<bool> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let mut changed = false;
     let mut settings = ensure_motivation_settings_tx(&tx, user_id, now_ms)?;
     let (created_day, day_zero_start_ms, today_start_ms, today_end_ms) =
@@ -1184,7 +1184,7 @@ pub fn freeze_study_day(
             "study streak freeze is only allowed for yesterday or two days ago".into(),
         ));
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let active_days =
         active_ledger_days(&tx, user_id, tz_offset_minutes, rollover_hour, created_ms)?;
     if active_days.contains(&day_index) {

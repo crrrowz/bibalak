@@ -383,6 +383,7 @@ fn read_v18_meta(conn: &Connection, model: &mut CanonicalModel) -> CoreResult<()
                     usn,
                     collapsed,
                     is_filtered,
+                    common_json: "{}".into(),
                 })
             })
             .map_err(fmt)?;
@@ -630,6 +631,15 @@ fn read_v11_meta(conn: &Connection, model: &mut CanonicalModel) -> CoreResult<()
         .values()
     {
         let id = json_i64(entry, "id").ok_or_else(|| fmt("deck missing id"))?;
+        // invariant: an imported .apkg can never grant remote images.
+        // Keep `false` (explicit block); drop `true` (treat as not asked).
+        let common_json = match entry
+            .get(bibalak_core::model::KEEPSAKE_REMOTE_IMAGES_KEY)
+            .and_then(Value::as_bool)
+        {
+            Some(false) => bibalak_core::model::apply_remote_images_flag("{}", Some(false)),
+            Some(true) | None => "{}".into(),
+        };
         model.decks.push(Deck {
             id,
             // Anki may store the deck-name separator as 0x1f; normalise to "::".
@@ -643,6 +653,7 @@ fn read_v11_meta(conn: &Connection, model: &mut CanonicalModel) -> CoreResult<()
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             is_filtered: json_i64(entry, "dyn").unwrap_or(0) != 0,
+            common_json,
         });
     }
 

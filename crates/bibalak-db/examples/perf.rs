@@ -131,6 +131,7 @@ fn build_model(notes: usize, now_ms: i64) -> CanonicalModel {
         usn: -1,
         collapsed: false,
         is_filtered: false,
+        common_json: "{}".into(),
     }];
     // 4 top-level decks x 4 sub-decks = 20 decks.
     let mut leaf_ids = Vec::new();
@@ -145,6 +146,7 @@ fn build_model(notes: usize, now_ms: i64) -> CanonicalModel {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         });
         for sub in 1..=4 {
             let id = top_id + sub;
@@ -157,6 +159,7 @@ fn build_model(notes: usize, now_ms: i64) -> CanonicalModel {
                 usn: -1,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             });
             leaf_ids.push(id);
         }

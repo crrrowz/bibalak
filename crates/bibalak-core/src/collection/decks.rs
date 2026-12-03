@@ -4,7 +4,7 @@ use crate::events::{DomainEvent, EventSink};
 use crate::ipc::{DeckConfig, DeckSummary, FilteredDeckConfig};
 use crate::model::Deck;
 use crate::ports::Storage;
-use crate::undo::UndoAction;
+use crate::undo::{UndoAction, UndoPayload};
 use crate::Collection;
 
 use super::study::StudySubtreePlan;
@@ -12,7 +12,7 @@ use super::study::StudySubtreePlan;
 /// Undo helper: remove decks a create/rename made as missing parents, deepest
 /// first, but only while they are still empty (no subdeck, no card) so an
 /// undo never deletes anything added since.
-fn remove_empty_decks(s: &dyn Storage, ids: &[i64], now_ms: i64) -> CoreResult<()> {
+pub(crate) fn remove_empty_decks(s: &dyn Storage, ids: &[i64], now_ms: i64) -> CoreResult<()> {
     for &id in ids.iter().rev() {
         if s.deck_by_id(id)?.is_none() {
             continue;
@@ -58,6 +58,21 @@ impl Collection {
             .collect()
     }
 
+    /// Deck summaries with due counts and resolved `effective_remote_images` inheritance.
+    pub fn list_deck_summaries(&self) -> CoreResult<Vec<DeckSummary>> {
+        let with_counts = self.list_decks_with_counts()?;
+        let decks: Vec<Deck> = with_counts.iter().map(|(d, _)| d.clone()).collect();
+        Ok(with_counts
+            .into_iter()
+            .map(|(deck, counts)| {
+                let effective = effective_remote_images_for_deck(&decks, deck.id);
+                let mut summary = DeckSummary::with_counts(deck, counts);
+                summary.effective_remote_images = effective;
+                summary
+            })
+            .collect())
+    }
+
     /// Current `(new_per_day, review_per_day)` limit for a deck.
     pub fn get_deck_options(&self, deck_id: i64) -> CoreResult<(u32, u32)> {
         let deck = self
@@ -78,13 +93,26 @@ impl Collection {
             .storage
             .deck_by_id(deck_id)?
             .ok_or_else(|| CoreError::NotFound(format!("deck {deck_id}")))?;
-        let (prev_new, prev_rev) = self.storage.deck_limits(deck.config_id)?;
         let config_id = deck.config_id;
-        self.storage
-            .set_deck_limits(config_id, new_per_day, rev_per_day, self.now_ms())?;
-        self.record_undo(UndoAction::ChangeDeckOptions, move |s, now| {
-            s.set_deck_limits(config_id, prev_new, prev_rev, now)
-        });
+        let now_ms = self.now_ms();
+        self.run_undoable_tx(|| {
+            let prev_mod_ms = self.storage.deck_config_version(config_id)?.unwrap_or(0);
+            let (prev_new, prev_rev) = self.storage.deck_limits(config_id)?;
+            self.storage
+                .set_deck_limits(config_id, new_per_day, rev_per_day, now_ms)?;
+            let expected_mod_ms = self
+                .storage
+                .deck_config_version(config_id)?
+                .unwrap_or(now_ms);
+            let payload = UndoPayload::ChangeDeckLimits {
+                config_id,
+                prev_new,
+                prev_rev,
+                expected_mod_ms,
+                prev_mod_ms,
+            };
+            Ok(((), Some((UndoAction::ChangeDeckOptions, None, payload))))
+        })?;
         self.events.emit(DomainEvent::DeckChanged { deck_id });
         Ok(())
     }
@@ -103,19 +131,23 @@ impl Collection {
     pub fn increase_today_new_limit(&self, deck_id: i64, extra_new: u32) -> CoreResult<()> {
         let subtree = self.study_subtree(deck_id)?;
         let today = self.today();
-        let mut prev = Vec::with_capacity(subtree.len());
-        for &sub_id in &subtree {
-            let current = self.storage.day_extra_new(sub_id, today)?;
-            prev.push((sub_id, current));
-            self.storage
-                .set_day_extra_new(sub_id, today, current.saturating_add(extra_new))?;
-        }
-        self.record_undo(UndoAction::IncreaseTodayLimit, move |s, _| {
-            for (sub_id, prev_extra) in prev {
-                s.set_day_extra_new(sub_id, today, prev_extra)?;
+        self.run_undoable_tx(|| {
+            let mut prev_overrides = Vec::with_capacity(subtree.len());
+            let mut expected_overrides = Vec::with_capacity(subtree.len());
+            for &sub_id in &subtree {
+                let current = self.storage.day_extra_new(sub_id, today)?;
+                let next = current.saturating_add(extra_new);
+                prev_overrides.push((sub_id, current));
+                expected_overrides.push((sub_id, next));
+                self.storage.set_day_extra_new(sub_id, today, next)?;
             }
-            Ok(())
-        });
+            let payload = UndoPayload::IncreaseTodayLimit {
+                today,
+                prev_overrides,
+                expected_overrides,
+            };
+            Ok(((), Some((UndoAction::IncreaseTodayLimit, None, payload))))
+        })?;
         self.events.emit(DomainEvent::DeckChanged { deck_id });
         Ok(())
     }
@@ -284,12 +316,23 @@ impl Collection {
             desired_retention: cfg.desired_retention,
         };
         let config_id = deck.config_id;
-        let prev_sched = self.storage.get_deck_config(config_id)?;
-        self.storage
-            .set_deck_config(config_id, &sched, self.now_ms())?;
-        self.record_undo(UndoAction::ChangeDeckOptions, move |s, now| {
-            s.set_deck_config(config_id, &prev_sched, now)
-        });
+        let now_ms = self.now_ms();
+        self.run_undoable_tx(|| {
+            let prev_mod_ms = self.storage.deck_config_version(config_id)?.unwrap_or(0);
+            let prev_sched = self.storage.get_deck_config(config_id)?;
+            self.storage.set_deck_config(config_id, &sched, now_ms)?;
+            let expected_mod_ms = self
+                .storage
+                .deck_config_version(config_id)?
+                .unwrap_or(now_ms);
+            let payload = UndoPayload::ChangeDeckConfig {
+                config_id,
+                prev_sched,
+                expected_mod_ms,
+                prev_mod_ms,
+            };
+            Ok(((), Some((UndoAction::ChangeDeckOptions, None, payload))))
+        })?;
         self.events.emit(DomainEvent::DeckChanged {
             deck_id: cfg.deck_id,
         });
@@ -365,16 +408,25 @@ impl Collection {
         let name = normalise_deck_name(name)?;
         self.ensure_name_free(&name, None)?;
         let missing = self.missing_ancestors(&name)?;
-        let deck = self.storage.create_deck(&name, self.clock.now_ms())?;
+        let now_ms = self.clock.now_ms();
+        let (deck, made) = self.run_undoable_tx(|| {
+            let deck = self.storage.create_deck(&name, now_ms)?;
+            let id = deck.id;
+            let made = self.ids_by_name(&missing)?;
+            let mut all_ids = made.clone();
+            all_ids.push(id);
+            let expected_mods = self.storage.deck_versions(&all_ids)?;
+            let payload = UndoPayload::CreateDeck {
+                deck_id: id,
+                created_ancestor_ids: made.clone(),
+                expected_mods,
+            };
+            Ok((
+                (deck, made),
+                Some((UndoAction::CreateDeck { name: name.clone() }, None, payload)),
+            ))
+        })?;
         let id = deck.id;
-        let made = self.ids_by_name(&missing)?;
-        let undo_made = made.clone();
-        self.record_undo(UndoAction::CreateDeck { name }, move |s, now| {
-            if s.deck_by_id(id)?.is_some() {
-                s.remove_deck(id, now)?;
-            }
-            remove_empty_decks(s, &undo_made, now)
-        });
         for deck_id in made.into_iter().chain([id]) {
             self.events.emit(DomainEvent::DeckChanged { deck_id });
         }
@@ -401,14 +453,27 @@ impl Collection {
         self.ensure_name_free(&name, Some(id))?;
         let missing = self.missing_ancestors(&name)?;
         let subtree = self.deck_and_descendants(id)?;
-        self.storage.rename_deck(id, &name, self.clock.now_ms())?;
-        let made = self.ids_by_name(&missing)?;
-        let undo_made = made.clone();
         let old_name = old.name;
-        self.record_undo(UndoAction::RenameDeck { name }, move |s, now| {
-            s.rename_deck(id, &old_name, now)?;
-            remove_empty_decks(s, &undo_made, now)
-        });
+        let now_ms = self.clock.now_ms();
+        let made = self.run_undoable_tx(|| {
+            let prev_mods = self.storage.deck_versions(&subtree)?;
+            self.storage.rename_deck(id, &name, now_ms)?;
+            let made = self.ids_by_name(&missing)?;
+            let mut all_ids = subtree.clone();
+            all_ids.extend(made.iter().copied());
+            let expected_mods = self.storage.deck_versions(&all_ids)?;
+            let payload = UndoPayload::RenameDeck {
+                deck_id: id,
+                old_name: old_name.clone(),
+                created_ancestor_ids: made.clone(),
+                expected_mods,
+                prev_mods,
+            };
+            Ok((
+                made,
+                Some((UndoAction::RenameDeck { name: name.clone() }, None, payload)),
+            ))
+        })?;
         for deck_id in made.into_iter().chain(subtree) {
             self.events.emit(DomainEvent::DeckChanged { deck_id });
         }
@@ -458,7 +523,6 @@ impl Collection {
             .storage
             .deck_by_id(id)?
             .ok_or_else(|| CoreError::NotFound(format!("deck {id}")))?;
-        // Return gathered cards before deleting any filtered deck in the subtree.
         let now_ms = self.clock.now_ms();
         let today = self.today();
         let sub_ids = self.deck_and_descendants(id)?;
@@ -469,19 +533,30 @@ impl Collection {
             .filter(|d| d.is_filtered && sub_ids.contains(&d.id))
             .map(|d| d.id)
             .collect();
-        for fid in &filtered_ids {
-            self.storage.empty_filtered(*fid, now_ms)?;
-        }
-        // Cascades to sub-decks + their cards; the returned snapshot drives undo.
-        let removed = self.storage.remove_deck(id, now_ms)?;
         let is_filtered = deck.is_filtered;
-        self.record_undo(UndoAction::DeleteDeck { name: deck.name }, move |s, now| {
-            s.restore_deck(&removed, now)?;
-            if is_filtered {
-                let _ = s.rebuild_filtered(id, today, now)?;
+        let deck_name = deck.name;
+        self.run_undoable_tx(|| {
+            for fid in &filtered_ids {
+                self.storage.empty_filtered(*fid, now_ms)?;
             }
-            Ok(())
-        });
+            // Cascades to sub-decks + their cards; the returned snapshot drives undo.
+            let removed = self.storage.remove_deck(id, now_ms)?;
+            let payload = UndoPayload::DeleteDeck {
+                removed,
+                is_filtered,
+                today,
+            };
+            Ok((
+                (),
+                Some((
+                    UndoAction::DeleteDeck {
+                        name: deck_name.clone(),
+                    },
+                    None,
+                    payload,
+                )),
+            ))
+        })?;
         // A3-03 rule: removing a deck deletes its revlog rows, so quest progress can
         // drop. Already-earned XP stays in `progress_ledger`, while quest bonuses
         // that no longer hold are revoked (same rule as answer undo; unlike F1 full
@@ -497,6 +572,42 @@ impl Collection {
         self.events.emit(DomainEvent::DeckChanged { deck_id });
         Ok(())
     }
+
+    /// Persist or clear the per-deck `keepsakeRemoteImages` flag inside `decks.common`.
+    /// `None` clears the deck's override so it inherits from its nearest ancestor (or asks).
+    pub fn set_deck_remote_images(&self, deck_id: i64, allow: Option<bool>) -> CoreResult<()> {
+        let deck = self
+            .storage
+            .deck_by_id(deck_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("deck {deck_id}")))?;
+        let next_common = crate::model::apply_remote_images_flag(&deck.common_json, allow);
+        self.storage
+            .set_deck_common(deck_id, &next_common, self.clock.now_ms())?;
+        self.events.emit(DomainEvent::DeckChanged { deck_id });
+        Ok(())
+    }
+}
+
+/// Resolve a deck's remote-image permission by walking the deck and its
+/// ancestors (`parent_id`), returning the nearest explicit `keepsakeRemoteImages`
+/// value (`None` if neither the deck nor any ancestor has been asked yet).
+pub fn effective_remote_images_for_deck(decks: &[Deck], deck_id: i64) -> Option<bool> {
+    let by_id: std::collections::HashMap<i64, &Deck> = decks.iter().map(|d| (d.id, d)).collect();
+    let mut visited = std::collections::HashSet::new();
+    let mut curr = Some(deck_id);
+    while let Some(id) = curr {
+        if !visited.insert(id) {
+            break;
+        }
+        let Some(d) = by_id.get(&id) else {
+            break;
+        };
+        if let Some(val) = crate::model::parse_remote_images_flag(&d.common_json) {
+            return Some(val);
+        }
+        curr = d.parent_id;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -656,5 +767,62 @@ mod tests {
         c.set_deck_collapsed(deck.id, false).unwrap();
         let updated = c.list_decks().unwrap();
         assert!(!updated[0].collapsed);
+    }
+
+    #[test]
+    fn remote_images_flag_persists_and_inherits_nearest_ancestor() {
+        let storage = FakeStorage::default();
+        storage.decks.lock().unwrap().extend([
+            deck(1, "Languages", None, false),
+            deck(2, "Languages::Arabic", Some(1), false),
+            deck(3, "Languages::Arabic::MSA", Some(2), false),
+        ]);
+        let c = Collection::new(Box::new(storage), Arc::new(FixedClock(1_000))).unwrap();
+
+        // Default: absent (None) everywhere.
+        let summaries = c.list_deck_summaries().unwrap();
+        assert!(summaries.iter().all(|s| s.remote_images.is_none()));
+        assert!(summaries
+            .iter()
+            .all(|s| s.effective_remote_images.is_none()));
+
+        // Allow on grandparent -> inherited by child and grandchild.
+        c.set_deck_remote_images(1, Some(true)).unwrap();
+        let by_id: std::collections::HashMap<i64, DeckSummary> = c
+            .list_deck_summaries()
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect();
+        assert_eq!(by_id[&1].remote_images, Some(true));
+        assert_eq!(by_id[&1].effective_remote_images, Some(true));
+        assert_eq!(by_id[&2].remote_images, None);
+        assert_eq!(by_id[&2].effective_remote_images, Some(true));
+        assert_eq!(by_id[&3].remote_images, None);
+        assert_eq!(by_id[&3].effective_remote_images, Some(true));
+
+        // Override on child -> grandchild follows nearest ancestor (child = false).
+        c.set_deck_remote_images(2, Some(false)).unwrap();
+        let by_id: std::collections::HashMap<i64, DeckSummary> = c
+            .list_deck_summaries()
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect();
+        assert_eq!(by_id[&1].effective_remote_images, Some(true));
+        assert_eq!(by_id[&2].remote_images, Some(false));
+        assert_eq!(by_id[&2].effective_remote_images, Some(false));
+        assert_eq!(by_id[&3].effective_remote_images, Some(false));
+
+        // Clear override on child -> grandchild falls back to grandparent (true).
+        c.set_deck_remote_images(2, None).unwrap();
+        let by_id: std::collections::HashMap<i64, DeckSummary> = c
+            .list_deck_summaries()
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id, s))
+            .collect();
+        assert_eq!(by_id[&2].remote_images, None);
+        assert_eq!(by_id[&3].effective_remote_images, Some(true));
     }
 }

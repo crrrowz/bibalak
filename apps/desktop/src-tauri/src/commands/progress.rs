@@ -1,8 +1,8 @@
 //! Read-only progress IPC commands (ADR-019 §2.7 / §3, R1 / P2).
 
-use bibalak_core::ipc::IpcError;
+use bibalak_core::ipc::{IpcError, IpcErrorKind};
 use bibalak_core::progress::{
-    DeckProgress, ProgressDay, ProgressSummaryDto, StudyDay, YesterdaySummaryDto,
+    DeckProgress, ProgressDay, ProgressSummaryDto, ProgressWindowDto, StudyDay, YesterdaySummaryDto,
 };
 use bibalak_core::Collection;
 use tauri::AppHandle;
@@ -98,6 +98,37 @@ pub async fn dismiss_yesterday_summary(app: AppHandle, day: i32) -> Result<(), I
     .await
 }
 
+pub(crate) fn load_progress_window(
+    collection: &Collection,
+    deck_id: Option<i64>,
+    tz_offset_minutes: i32,
+) -> Result<ProgressWindowDto, IpcError> {
+    if !(-1440..=1440).contains(&tz_offset_minutes) {
+        return Err(IpcError {
+            kind: IpcErrorKind::Invalid,
+            message: format!("tz_offset_minutes {tz_offset_minutes} out of range -1440..=1440"),
+        });
+    }
+    collection
+        .progress_window(deck_id, tz_offset_minutes)
+        .map_err(|e| {
+            tracing::error!(?deck_id, tz_offset_minutes, error = %e, "get_progress_window failed");
+            IpcError::from(e)
+        })
+}
+
+#[tauri::command]
+pub async fn get_progress_window(
+    app: AppHandle,
+    deck_id: Option<i64>,
+    tz_offset_minutes: i32,
+) -> Result<ProgressWindowDto, IpcError> {
+    with_collection(app, move |collection| {
+        load_progress_window(collection, deck_id, tz_offset_minutes)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -109,7 +140,8 @@ mod tests {
     use bibalak_db::SqliteStorage;
 
     use super::{
-        load_progress_by_deck, load_progress_history, load_progress_summary, load_study_days,
+        load_progress_by_deck, load_progress_history, load_progress_summary, load_progress_window,
+        load_study_days,
     };
 
     #[test]
@@ -225,5 +257,12 @@ mod tests {
         assert_eq!(decks[0].deck_id, 1);
         assert_eq!(decks[0].total_cards, 1);
         assert_eq!(decks[0].xp, 3);
+
+        let win = load_progress_window(&col, None, 0).unwrap();
+        assert_eq!(win.week_days.len(), 7);
+        assert_eq!(win.today.reviews, 1);
+        assert_eq!(win.today.new_cards_learned, 1);
+        assert_eq!(win.today.xp_reviews, 3);
+        assert!(load_progress_window(&col, None, 2000).is_err());
     }
 }

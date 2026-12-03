@@ -5,13 +5,24 @@
  * not part of the production bundle.
  */
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { DeckSummary, StatsDto, StudyCardDto } from "@bibalak/ipc-types";
-import { notetypeMocks } from "./mocks/notetypes";
+import type { CollectionPrefs, DeckSummary, StatsDto, StudyCardDto } from "@bibalak/ipc-types";
+import {
+  mockSampleNoteById,
+  mockSampleNoteRowsForQuery,
+  notetypeMocks,
+  renderMockPresetPreview,
+  resetNotetypePreviewMocks,
+} from "./mocks/notetypes";
 import { noteMocks } from "./mocks/notes";
 import { mockCards } from "./mocks/cards";
 import { mediaMocks } from "./mocks/media";
 import { aiMocks } from "./mocks/ai";
-import { progressMocks } from "./mocks/progress";
+import {
+  PREVIEW_TODAY_INDEX,
+  PREVIEW_TODAY_STATS,
+  PREVIEW_YESTERDAY_STATS,
+  progressMocks,
+} from "./mocks/progress";
 import { productivityMocks } from "./mocks/productivity";
 import { gameMocks } from "./mocks/game";
 import { gameDepthMocks } from "./mocks/gameDepth";
@@ -25,8 +36,8 @@ import { DECK_CONFIG_DEFAULTS } from "@/lib/schedulingConstants";
 
 const DAY = 86_400_000;
 // Stats days are offsets from `day0_ms` (collection creation day).
-const day0 = Math.floor(Date.now() / DAY) - 365;
-const today = 365;
+const today = PREVIEW_TODAY_INDEX;
+const day0 = Math.floor(Date.now() / DAY) - today;
 
 const previewSearch = typeof location !== "undefined" ? new URLSearchParams(location.search) : null;
 const decks: DeckSummary[] =
@@ -78,9 +89,17 @@ const stats: StatsDto = {
   suspended_count: 64,
   reviews: Array.from({ length: 365 }, (_, i) => {
     const d = today - 364 + i;
+    const count =
+      d === PREVIEW_TODAY_STATS.day_index
+        ? PREVIEW_TODAY_STATS.reviews
+        : d === PREVIEW_YESTERDAY_STATS.day_index
+          ? PREVIEW_YESTERDAY_STATS.reviews
+          : i % 9 === 0
+            ? 0
+            : wave(i, 70, 40);
     return {
       day: d,
-      count: i % 9 === 0 ? 0 : wave(i, 70, 40),
+      count,
       date: new Date((day0 + d) * DAY).toISOString().slice(0, 10),
     };
   }),
@@ -144,6 +163,9 @@ const SANDBOX_PROBE =
   '<div id="probe" style="margin-top:1rem;font-size:.8rem;color:gray">template script did not run</div>' +
   "<script>var p=document.getElementById('probe');try{p.textContent='script ran; app window reachable: '+String(!!window.parent.document)}catch(e){p.textContent='script ran; app window blocked'}</script>";
 
+const REMOTE_IMG_PROBE =
+  '<div style="margin-top:0.75rem;font-size:.8rem;color:gray"><img src="https://example.com/anatomy-diagram.png" alt="Remote diagram"></div>';
+
 const card: StudyCardDto = {
   card_id: 101,
   note_id: 1,
@@ -151,7 +173,8 @@ const card: StudyCardDto = {
   question:
     "<div>Which drug class is first-line for <b>stable angina</b> symptom relief?</div>" +
     '<div style="margin-top:1rem;font-size:.85rem">Dose rule: \\(t_{1/2} = \\frac{0.693}{k}\\)</div>' +
-    (new URLSearchParams(location.search).has("probe") ? SANDBOX_PROBE : ""),
+    (previewSearch?.has("probe") ? SANDBOX_PROBE : "") +
+    (previewSearch?.has("remoteimg") ? REMOTE_IMG_PROBE : ""),
   answer:
     "<div>Which drug class is first-line for <b>stable angina</b> symptom relief?</div>" +
     '<div style="margin-top:0.5rem;font-size:.85rem">Dose rule: \\(t_{1/2} = \\frac{0.693}{k}\\)</div>' +
@@ -176,6 +199,25 @@ let previewQuickAdd = {
   last_notetype_id: 1 as number | null,
 };
 
+let previewCollectionPrefs: CollectionPrefs = {
+  rollover_hour: 4,
+  remote_images_policy: "ask",
+};
+
+function resolveEffectiveRemoteImages(list: DeckSummary[], deckId: number): boolean | undefined {
+  const byId = new Map(list.map((d) => [d.id, d]));
+  const seen = new Set<number>();
+  let curr: number | null | undefined = deckId;
+  while (curr != null && !seen.has(curr)) {
+    seen.add(curr);
+    const d = byId.get(curr);
+    if (!d) break;
+    if (typeof d.remote_images === "boolean") return d.remote_images;
+    curr = d.parent_id;
+  }
+  return undefined;
+}
+
 const responses: Record<string, unknown> = {
   app_info: {
     name: "Bibalak",
@@ -183,7 +225,25 @@ const responses: Record<string, unknown> = {
     tauri_version: "2",
     media_dir: "/preview/collection.media",
   },
-  list_decks: () => decks,
+  list_decks: () =>
+    decks.map((d) => ({
+      ...d,
+      effective_remote_images: resolveEffectiveRemoteImages(decks, d.id),
+    })),
+  set_deck_remote_images: (args: { deckId?: number; allow?: boolean | null }) => {
+    const id = args?.deckId;
+    if (id != null) {
+      const target = decks.find((d) => d.id === id);
+      if (target) {
+        if (args.allow === null || args.allow === undefined) {
+          delete target.remote_images;
+        } else {
+          target.remote_images = args.allow;
+        }
+      }
+    }
+    return null;
+  },
   create_deck: (args: { name?: string }) => {
     const id = decks.reduce((m, d) => Math.max(m, d.id), 0) + 1;
     const created: DeckSummary = {
@@ -225,7 +285,13 @@ const responses: Record<string, unknown> = {
     return null;
   },
   "plugin:dialog|open": () => "/preview/English_Grammar.apkg",
-  get_collection_prefs: { rollover_hour: 4 },
+  get_collection_prefs: () => previewCollectionPrefs,
+  set_collection_prefs: (args: { prefs?: CollectionPrefs }) => {
+    if (args?.prefs) {
+      previewCollectionPrefs = { ...previewCollectionPrefs, ...args.prefs };
+    }
+    return null;
+  },
   get_today_extra_new: 0,
   deck_card_ids: (args: { deckId?: number; includeSubdecks?: boolean }) => {
     const id = args?.deckId ?? 1;
@@ -297,6 +363,7 @@ const responses: Record<string, unknown> = {
   },
   preview_card: (args: { cardId: number }) => ({
     card_id: args?.cardId ?? card.card_id,
+    deck_id: card.deck_id,
     question: card.question,
     answer: card.answer,
     css: card.css,
@@ -392,7 +459,23 @@ const responses: Record<string, unknown> = {
   plan_reminders: () => ({ items: [], next_rollover_ms: Date.now() + DAY }),
   check_integrity: () => ({ errors: [], repaired_orphan_subdecks: 0 }),
   ...notetypeMocks,
+  preview_notetype_preset: (args: {
+    notetypeId?: number;
+    preset?: import("@bibalak/ipc-types").NotetypePreset;
+    templateOrd?: number;
+    noteId?: number | null;
+  }) => {
+    const ntId = args?.notetypeId ?? 1;
+    const note = args?.noteId
+      ? (mockSampleNoteById(args.noteId) ?? noteMocks.get_note({ noteId: args.noteId }))
+      : null;
+    return args?.preset
+      ? renderMockPresetPreview(ntId, args.preset, args?.templateOrd ?? 0, note?.fields)
+      : notetypeMocks.preview_notetype_preset(args);
+  },
   ...noteMocks,
+  get_note: (args: { noteId: number }) =>
+    (args?.noteId ? mockSampleNoteById(args.noteId) : null) ?? noteMocks.get_note(args),
   ...mediaMocks,
   ...aiMocks,
   ...progressMocks,
@@ -407,6 +490,11 @@ const responses: Record<string, unknown> = {
 function filterMockCards(query: string) {
   const q = query.trim().toLowerCase();
   if (!q) return [...mockCards];
+  const noteMatch = q.match(/^note:"([^"]+)"$/);
+  if (noteMatch) {
+    const target = noteMatch[1]!.replace(/\\"/g, '"');
+    return mockCards.filter((c) => c.notetype.toLowerCase() === target);
+  }
   return mockCards.filter((c) => {
     if (q.startsWith("tag:")) {
       const tagNeedle = q.slice(4);
@@ -456,6 +544,7 @@ function buildUniqueNoteRows(filtered: typeof mockCards) {
 }
 
 export function installPreviewMocks() {
+  resetNotetypePreviewMocks();
   (globalThis as Record<string, unknown>).__BIBALAK_PREVIEW__ = true;
   mockWindows("main");
   mockIPC(
@@ -486,6 +575,10 @@ export function installPreviewMocks() {
           });
         }
         if (cmd === "search_note_rows") {
+          const sampleRows = mockSampleNoteRowsForQuery(query);
+          if (sampleRows.length > 0) {
+            return sampleRows.slice(offset, offset + (limit ?? 500));
+          }
           return buildUniqueNoteRows(filtered).slice(offset, offset + (limit ?? 500));
         }
         return filtered.slice(offset, offset + (limit ?? 500));
@@ -543,19 +636,36 @@ export function installPreviewMocks() {
         const { page = 0 } = (args ?? {}) as { page?: number };
         const entries = [
           {
+            id: 40,
             action: { kind: "reset-deck-progress", name: "Cardiology", count: 14 },
             created_at_ms: Date.now() - 120_000,
             can_undo: true,
+            status: "undoable",
+            is_session_only: false,
           },
           {
+            id: 39,
             action: { kind: "answer-card" },
             created_at_ms: Date.now() - 300_000,
             can_undo: false,
+            status: "stale",
+            is_session_only: false,
           },
           {
+            id: -1,
+            action: { kind: "log-habit", title: "Evening review" },
+            created_at_ms: Date.now() - 600_000,
+            can_undo: false,
+            status: "blocked-by-newer",
+            is_session_only: true,
+          },
+          {
+            id: 37,
             action: { kind: "create-deck", name: "Pharmacology" },
             created_at_ms: Date.now() - 900_000,
             can_undo: false,
+            status: "blocked-by-newer",
+            is_session_only: false,
           },
         ];
         return {
@@ -564,6 +674,41 @@ export function installPreviewMocks() {
           page,
           page_size: 20,
         };
+      }
+      if (cmd === "undo") {
+        return { kind: "reset-deck-progress", name: "Cardiology", count: 14 };
+      }
+      if (cmd === "postpone_cards") {
+        const { cardIds, target } = (args ?? {}) as {
+          cardIds?: number[];
+          target?: {
+            kind?: string;
+            minutes?: number;
+            hours?: number;
+            days?: number;
+            until_ms?: number;
+          };
+        };
+        const count = cardIds?.length ?? 0;
+        const now = Date.now();
+        let mode: "snoozed" | "buried-tomorrow" | "days" = "snoozed";
+        let return_at_ms = now + 600_000;
+        if (target?.kind === "tomorrow") {
+          mode = "buried-tomorrow";
+          const d = new Date(now + 86_400_000);
+          d.setHours(4, 0, 0, 0);
+          return_at_ms = d.getTime();
+        } else if (target?.kind === "minutes") {
+          return_at_ms = now + (target.minutes ?? 10) * 60_000;
+        } else if (target?.kind === "hours") {
+          return_at_ms = now + (target.hours ?? 1) * 3_600_000;
+        } else if (target?.kind === "days") {
+          mode = "days";
+          return_at_ms = now + (target.days ?? 1) * 86_400_000;
+        } else if (target?.kind === "until-ms") {
+          return_at_ms = target.until_ms ?? return_at_ms;
+        }
+        return { count, mode, return_at_ms };
       }
       if (cmd.startsWith("list_") || cmd.startsWith("search_")) return [];
       return null;

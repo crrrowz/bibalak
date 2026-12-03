@@ -1,5 +1,5 @@
 use bibalak_core::error::{CoreError, CoreResult};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{bump_schema_mod, err};
 
@@ -80,7 +80,7 @@ pub fn check_template_remove(conn: &Connection, notetype_id: i64, ord: i64) -> C
 }
 
 pub fn add_template(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     name: &str,
     qfmt: &str,
@@ -163,12 +163,7 @@ pub fn add_template(
     Ok(())
 }
 
-pub fn remove_template(
-    tx: &Transaction<'_>,
-    notetype_id: i64,
-    ord: i64,
-    now_ms: i64,
-) -> CoreResult<()> {
+pub fn remove_template(tx: &Connection, notetype_id: i64, ord: i64, now_ms: i64) -> CoreResult<()> {
     let tmpl_count: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM templates WHERE notetype_id = ?1",

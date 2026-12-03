@@ -160,12 +160,22 @@ describe("QuestsView / QuestsContent (16g)", () => {
       expect(screen.getByText("Review 150 cards")).toBeInTheDocument();
       expect(screen.getByText("3 days remaining")).toBeInTheDocument();
       expect(screen.getByText("Completed")).toBeInTheDocument();
-      expect(screen.getAllByText(dailyReward).length).toBe(3);
-      expect(screen.getAllByText(weeklyReward).length).toBeGreaterThanOrEqual(1);
+      if (style === "default") {
+        expect(screen.queryByTestId("quest-reward-chip")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("monthly-reward-chip")).not.toBeInTheDocument();
+      } else {
+        expect(screen.getAllByText(dailyReward).length).toBe(3);
+        expect(screen.getAllByText(weeklyReward).length).toBeGreaterThanOrEqual(1);
+      }
 
       // Monthly badge progress + earned gallery
-      expect(screen.getByText("14 of 20 daily tasks")).toBeInTheDocument();
-      expect(screen.getByText("Earned monthly milestones")).toBeInTheDocument();
+      if (style === "scholar") {
+        expect(screen.getByText("14 of 20 daily assignments")).toBeInTheDocument();
+        expect(screen.getByText("Distinctions earned")).toBeInTheDocument();
+      } else {
+        expect(screen.getByText("14 of 20 daily tasks")).toBeInTheDocument();
+        expect(screen.getByText("Earned monthly milestones")).toBeInTheDocument();
+      }
       expect(screen.getByText("October 2026")).toBeInTheDocument();
 
       // Progress bars for 3 daily + 1 weekly + 1 monthly badge

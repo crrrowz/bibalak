@@ -13,7 +13,11 @@ export function RolloverSection() {
   const [msg, setMsg] = useState("");
 
   const setRolloverMut = useMutation({
-    mutationFn: (rollover_hour: number) => ipc.setCollectionPrefs({ rollover_hour }),
+    mutationFn: (rollover_hour: number) =>
+      ipc.setCollectionPrefs({
+        rollover_hour,
+        remote_images_policy: prefsQuery.data?.remote_images_policy,
+      }),
     onSuccess: () => {
       setMsg(t("settings.saved"));
       void prefsQuery.refetch();

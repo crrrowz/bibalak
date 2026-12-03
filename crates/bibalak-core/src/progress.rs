@@ -196,6 +196,63 @@ pub struct DeckProgress {
     pub last_studied_date: Option<String>,
 }
 
+/// Today's study, planning, and XP breakdown for the Progress Hub `Today` tab (`PROG2`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TodayBreakdownDto {
+    pub day_index: i32,
+    pub date: String,
+    pub reviews: u32,
+    pub passed_reviews: u32,
+    pub accuracy_pct: Option<f64>,
+    #[ts(type = "number")]
+    pub time_ms: i64,
+    pub new_cards_learned: u32,
+    pub tasks_completed: u32,
+    pub habits_completed: u32,
+    #[ts(type = "number")]
+    pub xp_reviews: u64,
+    #[ts(type = "number")]
+    pub xp_tasks: u64,
+    #[ts(type = "number")]
+    pub xp_habits: u64,
+    /// Counts for `[Again, Hard, Good, Easy]` on today's reviews (`review_kind` 0..=3).
+    pub answer_buttons: [u32; 4],
+}
+
+/// One day (`Mon..Sun`) inside the current ISO week for the Progress Hub `Week` tab (`PROG2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WeekDayPointDto {
+    pub day_index: i32,
+    pub date: String,
+    pub reviews: u32,
+    pub passed_reviews: u32,
+    #[ts(type = "number")]
+    pub time_ms: i64,
+    pub new_cards_learned: u32,
+    pub tasks_completed: u32,
+    pub habits_completed: u32,
+    #[ts(type = "number")]
+    pub xp: u64,
+}
+
+/// Read-only Progress Hub window payload: Today breakdown plus current ISO week (`Mon..Sun`, 7 points).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProgressWindowDto {
+    pub today: TodayBreakdownDto,
+    pub week_start_day: i32,
+    pub week_end_day: i32,
+    pub week_days: Vec<WeekDayPointDto>,
+    pub week_reviews: u32,
+    pub week_accuracy_pct: Option<f64>,
+    #[ts(type = "number")]
+    pub week_time_ms: i64,
+    pub week_new_cards: u32,
+    pub week_active_days: u32,
+}
+
 /// Components parsed from a `card_review:<card_id>:<day_index>` ledger `source_key`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParsedReviewSourceKey {

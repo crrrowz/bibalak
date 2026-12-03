@@ -653,7 +653,7 @@ fn build_decks_json(model: &CanonicalModel) -> String {
 
     let mut map = Map::new();
     for d in &model.decks {
-        let entry = json!({
+        let mut entry = json!({
             "id": d.id,
             "name": d.name,
             "conf": d.config_id,
@@ -667,6 +667,14 @@ fn build_decks_json(model: &CanonicalModel) -> String {
             "dyn": if d.is_filtered { 1 } else { 0 },
             "desc": ""
         });
+        if let Some(allow) = bibalak_core::model::parse_remote_images_flag(&d.common_json) {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert(
+                    bibalak_core::model::KEEPSAKE_REMOTE_IMAGES_KEY.into(),
+                    Value::Bool(allow),
+                );
+            }
+        }
         map.insert(d.id.to_string(), entry);
     }
     serde_json::to_string(&Value::Object(map)).unwrap_or_else(|_| "{}".into())

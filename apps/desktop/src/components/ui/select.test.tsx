@@ -39,6 +39,7 @@ describe("Select primitive", () => {
 
     const css = fs.readFileSync(path.resolve(__dirname, "../../styles/globals.css"), "utf8");
     expect(css).toContain('select[data-styled-select="true"]');
+    expect(css).toContain("::picker-icon");
     expect(css).toContain("::-ms-expand");
     expect(css).toContain('[dir="rtl"] h1');
     expect(css).toContain("line-height: 1.45");

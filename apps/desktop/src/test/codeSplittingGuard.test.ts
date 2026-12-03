@@ -16,7 +16,6 @@ const LAZY_SCREEN_NAMES = [
   "GenerateCardsScreen",
   "QualityReviewScreen",
   "TranscriptScreen",
-  "CharacterScreen",
   "ShopScreen",
   "StreakScreen",
   "QuestsScreen",
@@ -46,5 +45,34 @@ describe("JS code splitting guard (H3)", () => {
   it("configures manualChunks in vite.config.ts", () => {
     const viteSrc = fs.readFileSync(path.join(DESKTOP_ROOT, "vite.config.ts"), "utf8");
     expect(viteSrc).toContain("manualChunks");
+    expect(viteSrc).toContain("@codemirror");
+    expect(viteSrc).toContain("@lezer");
+    expect(viteSrc).toContain('"codemirror"');
+  });
+
+  it("lazy-loads CodeMirror in LazyAnkiCodeEditor instead of static imports in main, App, router, or NotetypeScreen", () => {
+    for (const relPath of [
+      "src/main.tsx",
+      "src/App.tsx",
+      "src/app/router.tsx",
+      "src/features/notetypes/NotetypeScreen.tsx",
+    ]) {
+      const src = fs.readFileSync(path.join(DESKTOP_ROOT, relPath), "utf8");
+      expect(
+        /^\s*import\s+(?!type\b)[^;]*from\s+["']@(?:codemirror|lezer)\//m.test(src),
+        `${relPath} must not statically import @codemirror or @lezer`,
+      ).toBe(false);
+      expect(
+        /^\s*import\s+(?!type\b)[^;]*AnkiCodeEditor/m.test(src),
+        `${relPath} must not statically import AnkiCodeEditor`,
+      ).toBe(false);
+    }
+
+    const lazyWrapper = fs.readFileSync(
+      path.join(DESKTOP_ROOT, "src/features/notetypes/studio/LazyAnkiCodeEditor.tsx"),
+      "utf8",
+    );
+    expect(lazyWrapper).toContain('lazy(() => import("./AnkiCodeEditor"))');
+    expect(lazyWrapper).toContain("<Suspense");
   });
 });

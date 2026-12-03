@@ -25,7 +25,17 @@ export const queryKeys = {
     css: string,
     sampleKey = "",
   ) => ["notetypes", "preview", id, ord, qfmt, afmt, css, sampleKey] as const,
-  notetypesSampleNotes: (id: number | null) => ["notetypes", "sample-notes", id] as const,
+  notetypesSampleNotes: (id: number | null, offset = 0) =>
+    ["notetypes", "sample-notes", id, offset] as const,
+  notetypesLayouts: ["notetypes", "layouts"] as const,
+  notetypesPresetPreview: (
+    id: number | null,
+    ord: number,
+    presetKey: string,
+    noteId: number | null,
+  ) => ["notetypes", "preset-preview", id, ord, presetKey, noteId] as const,
+  notetypesLint: (id: number | null, digestKey: string) =>
+    ["notetypes", "lint", id, digestKey] as const,
 
   notesAll: ["notes"] as const,
   notes: (query: string) => ["notes", query] as const,
@@ -88,6 +98,8 @@ export const queryKeys = {
   studyDays: (limit = 30) => ["study-days", limit] as const,
   progressByDeck: ["progress-by-deck"] as const,
   yesterdaySummary: ["yesterday-summary"] as const,
+  progressWindowAll: ["progress-window"] as const,
+  progressWindow: (deckId: number | null = null) => ["progress-window", deckId] as const,
   // Productivity (M1 / PLN0)
   taskListsAll: ["task-lists"] as const,
   matrixAll: ["matrix"] as const,

@@ -21,13 +21,23 @@ describe("FindReplaceDialog scoped fields & HTML safety (A2-14, A2-35)", () => {
 
   it("A2-35: only offers fields belonging to the selected notes instead of every notetype in the collection", async () => {
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 1, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 5 },
+      {
+        id: 1,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 5,
+        deck_count: 1,
+        origin: "builtin",
+      },
       {
         id: 2,
         name: "UnrelatedType",
         kind: 0n,
         field_names: ["SecretUnrelatedField"],
         note_count: 2,
+        deck_count: 1,
+        origin: "user",
       },
     ]);
     vi.spyOn(ipc, "getNote").mockImplementation(async (id) => ({
@@ -64,7 +74,15 @@ describe("FindReplaceDialog scoped fields & HTML safety (A2-14, A2-35)", () => {
 
   it("A2-14: defaults Include HTML tags to unchecked and renders before/after sample diff on preview", async () => {
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 1, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 5 },
+      {
+        id: 1,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 5,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     const previewSpy = vi.spyOn(ipc, "previewFindReplace").mockResolvedValue({
       notes_matched: 1,

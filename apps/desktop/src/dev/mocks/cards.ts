@@ -54,8 +54,8 @@ export const mockCards: CardRow[] = Array.from({ length: 200 }, (_, i) => {
   // 90-119: learn (queue 1, card_type 1)
   // 120-139: relearn (queue 1, card_type 3)
   // 140-159: suspended (queue -1, various card_types)
-  // 160-179: buried (queue -2, various card_types)
-  // 180-199: sibling-buried (queue -3, various card_types)
+  // 160-179: sibling-buried (queue -2, various card_types)
+  // 180-199: user-buried (queue -3, various card_types)
   let queue = 2;
   let cardType = 2;
   let due = 10 + (i % 60);
@@ -87,12 +87,12 @@ export const mockCards: CardRow[] = Array.from({ length: 200 }, (_, i) => {
     due = cardType === 1 || cardType === 3 ? Date.now() + 300_000 : 25 + (i % 30);
     interval = cardType === 0 ? 0 : 15;
   } else if (i >= 160 && i < 180) {
-    queue = -2; // user-buried
+    queue = -2; // sibling-buried
     cardType = i % 4;
     due = cardType === 1 || cardType === 3 ? Date.now() + 300_000 : 30;
     interval = cardType === 0 ? 0 : 20;
   } else if (i >= 180 && i < 200) {
-    queue = -3; // sibling-buried
+    queue = -3; // user-buried
     cardType = i % 4;
     due = 35;
     interval = cardType === 0 ? 0 : 25;

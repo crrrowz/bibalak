@@ -66,8 +66,24 @@ describe("QualityReviewScreen (AI3)", () => {
       },
     ]);
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 5 },
-      { id: 22, name: "Cloze", kind: 1n, field_names: ["Text", "Back Extra"], note_count: 0 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 5,
+        deck_count: 1,
+        origin: "builtin",
+      },
+      {
+        id: 22,
+        name: "Cloze",
+        kind: 1n,
+        field_names: ["Text", "Back Extra"],
+        note_count: 0,
+        deck_count: 0,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "undoStatus").mockResolvedValue({ kind: "quality-fixes", count: 1 });
   });

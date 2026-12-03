@@ -35,7 +35,7 @@ pub fn reset_deck_progress(
     if deck_ids.is_empty() {
         return Ok(DeckResetSnapshot::default());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let deck_ids_json = serde_json::to_string(deck_ids).map_err(err)?;
 
     let cards: Vec<Card> = {
@@ -124,6 +124,12 @@ pub fn reset_deck_progress(
             .map_err(err)?;
     }
     drop(reset_stmt);
+
+    tx.execute(
+        "DELETE FROM card_snooze WHERE card_id IN (SELECT value FROM json_each(?1))",
+        [&card_ids_json],
+    )
+    .map_err(err)?;
 
     let revlogs: Vec<Revlog> = {
         let mut stmt = tx
@@ -234,7 +240,7 @@ pub fn restore_deck_reset(
     snap: &DeckResetSnapshot,
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
 
     {
         let mut stmt = tx

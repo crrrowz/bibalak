@@ -27,7 +27,7 @@ export function processMotivationSnapshot(
       kind: "freeze",
       title: t("notifications.kind.freeze"),
       body: t("motivation.notifications.autoFreezeBody"),
-      link: "/streak",
+      link: "/progress?tab=month",
       dedupeKey: `freeze:study:${next.auto_frozen_day}`,
     });
     autoFrozeNow = true;
@@ -48,7 +48,7 @@ export function processMotivationSnapshot(
         earned: formatNumber(next.today_xp),
         goal: formatNumber(next.daily_goal_xp),
       }),
-      link: "/streak",
+      link: "/progress?tab=month",
       dedupeKey: `goal:${next.today_day_index}`,
     });
   }
@@ -63,7 +63,7 @@ export function processMotivationSnapshot(
         kind: "quest",
         title: t(styleKey("motivation.notifications.questCompleted", style)),
         body: `${formatQuestTitle(quest)} · ${formatQuestGold(quest.reward_gold_cents, style)}`,
-        link: "/quests",
+        link: "/progress?tab=today",
         dedupeKey: `quest_daily:${next.today_day_index}:${quest.id}`,
       });
     }
@@ -83,7 +83,7 @@ export function processMotivationSnapshot(
         next.weekly_quest.reward_gold_cents,
         style,
       )}`,
-      link: "/quests",
+      link: "/progress?tab=week",
       dedupeKey: `quest_weekly:${nextWeekEnd}:${next.weekly_quest.id}`,
     });
   }
@@ -99,7 +99,7 @@ export function processMotivationSnapshot(
         next.monthly_badge.reward_gold_cents,
         style,
       )}`,
-      link: "/quests",
+      link: "/progress?tab=month",
       dedupeKey: `badge_monthly:${next.monthly_badge.month_key}`,
     });
   }

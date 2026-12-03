@@ -321,8 +321,9 @@ pub fn stats(
     //    never decreases and `seen_today.insert(card_id)` identifies exact
     //    `MIN(id)` per `(card_id, day)` without temp sorts.
     let rollover_ms = i64::from(rollover_hour) * 3_600_000;
-    let cutoff_ms =
-        days.map(|d| (now_epoch_day - i64::from(d)) * MS_PER_DAY - tz_off_ms + rollover_ms);
+    let cutoff_ms = days.map(|d| {
+        (now_epoch_day - i64::from(d.saturating_sub(1))) * MS_PER_DAY - tz_off_ms + rollover_ms
+    });
     let reviews_cutoff = now_ms - REVIEWS_7D_MS;
     let leech_28d_cutoff = now_ms - REVIEWS_28D_MS;
     let mut leech_7d_ms = 0_i64;
@@ -998,9 +999,9 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().unwrap();
         storage.ensure_collection(0).unwrap();
         let created_ms = 19_676 * super::MS_PER_DAY;
-        let now_ms = created_ms + 30 * super::MS_PER_DAY + 12 * 3_600_000;
-        let day30_start = created_ms + 30 * super::MS_PER_DAY;
-        let cutoff_30d = now_ms - 30 * super::MS_PER_DAY;
+        let now_ms = created_ms + 29 * super::MS_PER_DAY + 12 * 3_600_000;
+        let day29_start = created_ms + 29 * super::MS_PER_DAY;
+        let cutoff_30d = now_ms - 29 * super::MS_PER_DAY;
 
         let mut m = model();
         m.revlog.clear();
@@ -1039,7 +1040,7 @@ mod tests {
             review_kind: 1,
         });
         m.revlog.push(Revlog {
-            id: day30_start + 3_600_000,
+            id: day29_start + 3_600_000,
             card_id: 1001,
             usn: -1,
             ease: 3,
@@ -1050,7 +1051,7 @@ mod tests {
             review_kind: 1,
         });
         m.revlog.push(Revlog {
-            id: day30_start + 7_200_000,
+            id: day29_start + 7_200_000,
             card_id: 1001,
             usn: -1,
             ease: 1,
@@ -1070,7 +1071,7 @@ mod tests {
                 0,
                 &FSRS6_DEFAULT_WEIGHTS,
                 90.0,
-                30,
+                29,
                 now_ms,
                 created_ms,
             )
@@ -1083,7 +1084,7 @@ mod tests {
                 0,
                 &FSRS6_DEFAULT_WEIGHTS,
                 90.0,
-                30,
+                29,
                 now_ms,
                 created_ms,
             )
@@ -1518,13 +1519,13 @@ mod tests {
                 [],
             )
             .unwrap();
-            // Card 101: buried mature review (type=2, queue=-2, ivl=30)
+            // Card 101: buried mature review (type=2, queue=-3, ivl=30)
             // Card 102: active learning (type=1, queue=1, remaining=2)
             conn.execute(
                 r#"INSERT INTO cards
                    (id, note_id, deck_id, ord, "mod", usn, type, queue, due, interval,
                     ease_factor, reps, lapses, remaining, original_due, original_deck_id, flags)
-                   VALUES (101, 10, 1, 0, 0, -1, 2, -2, 0, 30, 2500, 3, 0, 0, 0, 0, 0),
+                   VALUES (101, 10, 1, 0, 0, -1, 2, -3, 0, 30, 2500, 3, 0, 0, 0, 0, 0),
                           (102, 10, 1, 1, 0, -1, 1, 1, 1, 0, 2500, 1, 0, 2, 0, 0, 0)"#,
                 [],
             )
@@ -1599,5 +1600,112 @@ mod tests {
         assert_eq!(fast.today_date, full.today_date);
         assert_eq!(fast.forecast, full.forecast);
         assert_eq!(fast.forecast.len(), 2);
+    }
+
+    #[test]
+    fn prog2_days_one_is_today_only_and_seven_is_seven_inclusive_around_rollover() {
+        let storage = SqliteStorage::open_in_memory().unwrap();
+        storage.ensure_collection(0).unwrap();
+
+        let tz_offset_minutes = 180; // UTC+3
+        let rollover_hour = 4_u8;
+        let tz_off_ms = i64::from(tz_offset_minutes) * 60_000;
+        let rollover_ms = i64::from(rollover_hour) * 3_600_000;
+
+        let created_ms = 19_676 * super::MS_PER_DAY + 5 * 3_600_000; // 08:00 local (after rollover)
+        let created_day =
+            bibalak_core::progress::created_epoch_day(created_ms, tz_offset_minutes, rollover_hour);
+        let day_zero_start_ms = created_day * super::MS_PER_DAY + rollover_ms - tz_off_ms;
+
+        // Today = Day 10, at 01:00 local of calendar Day 11 (still Day 10 before 04:00 rollover).
+        let now_ms = day_zero_start_ms + 10 * super::MS_PER_DAY + 21 * 3_600_000;
+
+        let mut m = model();
+        m.revlog.clear();
+        let push_rev = |revlog: &mut Vec<Revlog>, id: i64, card_id: i64| {
+            revlog.push(Revlog {
+                id,
+                card_id,
+                usn: -1,
+                ease: 3,
+                interval: 5,
+                last_interval: 2,
+                ease_factor: 2500,
+                taken_ms: 1500,
+                review_kind: 1,
+            });
+        };
+
+        // Day 3 (today - 7): 8th day back -> outside 7d inclusive.
+        push_rev(
+            &mut m.revlog,
+            day_zero_start_ms + 3 * super::MS_PER_DAY + 3_600_000,
+            1000,
+        );
+        // Day 4 (today - 6): 7th day back -> boundary inside 7d inclusive.
+        push_rev(
+            &mut m.revlog,
+            day_zero_start_ms + 4 * super::MS_PER_DAY + 3_600_000,
+            1000,
+        );
+        // Day 9 (today - 1): 1ms before Day 10 rollover -> yesterday, outside days=1.
+        push_rev(
+            &mut m.revlog,
+            day_zero_start_ms + 10 * super::MS_PER_DAY - 1,
+            1000,
+        );
+        // Day 10 (today): exact rollover start + post-midnight pre-rollover (00:30 local).
+        push_rev(
+            &mut m.revlog,
+            day_zero_start_ms + 10 * super::MS_PER_DAY,
+            1000,
+        );
+        push_rev(
+            &mut m.revlog,
+            day_zero_start_ms + 10 * super::MS_PER_DAY + 20 * 3_600_000 + 1_800_000,
+            1001,
+        );
+
+        storage.import(&m, now_ms).unwrap();
+
+        let s1 = storage
+            .stats(
+                None,
+                Some(1),
+                tz_offset_minutes,
+                rollover_hour,
+                &FSRS6_DEFAULT_WEIGHTS,
+                90.0,
+                10,
+                now_ms,
+                created_ms,
+            )
+            .unwrap();
+        assert_eq!(s1.total_reviews, 2, "days=1 must include today only");
+        assert_eq!(s1.studied_days, 1);
+        assert_eq!(s1.reviews.len(), 1);
+        assert_eq!(s1.reviews[0].day, 10);
+        assert_eq!(s1.reviews[0].count, 2);
+
+        let s7 = storage
+            .stats(
+                None,
+                Some(7),
+                tz_offset_minutes,
+                rollover_hour,
+                &FSRS6_DEFAULT_WEIGHTS,
+                90.0,
+                10,
+                now_ms,
+                created_ms,
+            )
+            .unwrap();
+        assert_eq!(
+            s7.total_reviews, 4,
+            "days=7 must cover days 4..=10 (7 days inclusive)"
+        );
+        assert_eq!(s7.studied_days, 3);
+        let review_days: Vec<i64> = s7.reviews.iter().map(|r| r.day).collect();
+        assert_eq!(review_days, vec![4, 9, 10]);
     }
 }

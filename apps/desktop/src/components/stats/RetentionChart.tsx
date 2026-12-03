@@ -19,6 +19,7 @@ import {
   tooltipStyle,
 } from "./chartTheme";
 import { ExportButton } from "./ExportButton";
+import { renderChartLegend } from "./ChartLegend";
 import { t, formatDate, formatNumber } from "@/lib/i18n";
 
 const MIN_SAMPLE = 5;
@@ -88,7 +89,7 @@ export function RetentionChart({
                 : v
             }
           />
-          <Legend wrapperStyle={{ fontSize: 12 }} />
+          <Legend content={renderChartLegend} />
           <Line
             type="monotone"
             dataKey="young"

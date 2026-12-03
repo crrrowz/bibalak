@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, Columns3, Copy, Search } from "lucide-react";
-import type { CardRow, NoteRow } from "@bibalak/ipc-types";
+import type { CardRow, NoteRow, PostponeTarget } from "@bibalak/ipc-types";
+import { formatPostponeReturnToast } from "@/lib/postponeFormat";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
+import { browseBackToProgressSearch } from "@/features/progress/progressSearch";
 import {
   BrowseColumnsDialog,
   CardPreviewDialog,
@@ -36,9 +38,10 @@ import {
   type NoteColumnId,
 } from "@/lib/browseColumns";
 import { ipc, isTauri } from "@/lib/ipc";
-import { t, tn } from "@/lib/i18n";
+import { getLocale, t, tn } from "@/lib/i18n";
 import { queryKeys } from "@/lib/queryKeys";
 import { matchesShortcutCode } from "@/lib/shortcuts";
+import { pushUndoToast } from "@/lib/undoToast";
 import { toast } from "@/stores/toast";
 import { BrowseBulkBar, type BulkActionKind } from "@/features/browse/BrowseBulkBar";
 import { BrowseTable } from "@/features/browse/BrowseTable";
@@ -260,6 +263,19 @@ export function BrowseScreen() {
     mutationFn: (cardIds: number[]) => ipc.unburyCards(cardIds),
     onSuccess: () => {
       setSelected(new Set());
+      void invalidate();
+    },
+    onError: onMutError,
+  });
+
+  const postponeMut = useMutation({
+    mutationFn: ({ cardIds, target }: { cardIds: number[]; target: PostponeTarget }) =>
+      ipc.postponeCards(cardIds, target),
+    onSuccess: (outcome) => {
+      setSelected(new Set());
+      setBulkAction(null);
+      const msg = formatPostponeReturnToast(outcome, getLocale());
+      pushUndoToast(msg, () => ipc.undo().then(() => void invalidate()));
       void invalidate();
     },
     onError: onMutError,
@@ -516,6 +532,7 @@ export function BrowseScreen() {
       unsuspendMut,
       buryMut,
       unburyMut,
+      postponeMut,
       flagMut,
       addTagMut,
       removeTagMut,
@@ -534,19 +551,19 @@ export function BrowseScreen() {
     <div className="flex h-full flex-col">
       <ScreenHeader title={t("browse.title")} description={t("browse.description")} />
 
-      {search.from === "stats" && (
+      {(search.from === "stats" || search.from === "progress") && (
         <button
           type="button"
           onClick={() =>
             void navigate({
-              to: "/stats",
-              search: { deck: search.backDeck, range: search.backRange },
+              to: "/progress",
+              search: browseBackToProgressSearch(search),
             })
           }
           className="flex items-center gap-1.5 border-b border-border bg-secondary/40 px-4 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="size-3.5 rtl:-scale-x-100" />
-          {t("browse.backToStats")}
+          {t("browse.backToProgress")}
         </button>
       )}
 
@@ -721,6 +738,7 @@ export function BrowseScreen() {
           isUnsuspendPending={unsuspendMut.isPending}
           isBuryPending={buryMut.isPending}
           isUnburyPending={unburyMut.isPending}
+          isPostponePending={postponeMut.isPending}
           isDeletePending={deleteMut.isPending}
           isMoveDeckPending={moveDeckMut.isPending}
           moveDeckError={moveDeckMut.isError ? moveDeckMut.error : null}
@@ -759,6 +777,7 @@ export function BrowseScreen() {
               : orderedSelectedIds;
             unburyMut.mutate(ids);
           }}
+          onPostpone={(target) => postponeMut.mutate({ cardIds: orderedSelectedIds, target })}
           onSetFlag={(flag) => flagMut.mutate({ cardIds: orderedSelectedIds, flag })}
           onSubmitTags={(tagList, action) => {
             if (tagList.length === 0) return;

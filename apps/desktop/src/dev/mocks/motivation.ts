@@ -3,9 +3,10 @@ import type {
   StreakCalendarDayDto,
   StreakCalendarDto,
 } from "@bibalak/ipc-types";
+import { PREVIEW_TODAY_INDEX, PREVIEW_TODAY_STATS, PREVIEW_YESTERDAY_STATS } from "./progress";
 
 const DAY_MS = 86_400_000;
-const TODAY_INDEX = 365;
+const TODAY_INDEX = PREVIEW_TODAY_INDEX;
 
 function isoDateOffset(offsetDays: number): string {
   const d = new Date();
@@ -25,15 +26,6 @@ function searchFlag(name: string): string | null {
   return new URLSearchParams(window.location.search).get(name);
 }
 
-function isGameStyleActive(): boolean {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    return localStorage.getItem("keepsake-style") === "game";
-  } catch {
-    return false;
-  }
-}
-
 interface PreviewMotivationStore {
   dailyGoalXp: number;
   todayXp: number;
@@ -51,7 +43,7 @@ function createInitialStore(): PreviewMotivationStore {
   const showComeback = searchFlag("comeback") === "1";
   return {
     dailyGoalXp: 10,
-    todayXp: incompleteGoal ? 5 : 45,
+    todayXp: incompleteGoal ? 5 : PREVIEW_TODAY_STATS.xp,
     onboardingCompleted: !showOnboarding,
     comebackDismissed: false,
     comebackActive: showComeback,
@@ -89,7 +81,7 @@ function buildState(): MotivationStateDto {
         id: "reviews_15",
         kind: "daily",
         metric: "reviews",
-        progress: incomplete ? 11 : 15,
+        progress: incomplete ? 11 : PREVIEW_TODAY_STATS.reviews,
         target: 15,
         completed: !incomplete,
         reward_gold_cents: 200,
@@ -98,7 +90,7 @@ function buildState(): MotivationStateDto {
         id: "new_5",
         kind: "daily",
         metric: "new_cards",
-        progress: incomplete ? 3 : 5,
+        progress: incomplete ? 3 : PREVIEW_TODAY_STATS.new_cards_learned,
         target: 5,
         completed: !incomplete,
         reward_gold_cents: 200,
@@ -107,9 +99,9 @@ function buildState(): MotivationStateDto {
         id: "tasks_2",
         kind: "daily",
         metric: "tasks",
-        progress: 1,
+        progress: incomplete ? 1 : PREVIEW_TODAY_STATS.tasks_completed,
         target: 2,
-        completed: false,
+        completed: !incomplete,
         reward_gold_cents: 200,
       },
     ],
@@ -152,11 +144,15 @@ function buildState(): MotivationStateDto {
   };
 }
 
+function isCanFreezePreview(): boolean {
+  return searchFlag("canFreeze") === "1";
+}
+
 function buildCalendar(year: number, month: number): StreakCalendarDto {
   const now = new Date();
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const count = daysInMonth(year, month);
-  const game = isGameStyleActive();
+  const allowFreezeYesterday = isCanFreezePreview();
   const days: StreakCalendarDayDto[] = [];
 
   for (let dom = 1; dom <= count; dom++) {
@@ -164,10 +160,52 @@ function buildCalendar(year: number, month: number): StreakCalendarDto {
     const diffDays = Math.round((cellMs - todayMidnight) / DAY_MS);
     const dayIndex = TODAY_INDEX + diffDays;
     const isFuture = diffDays > 0;
-    const frozen = game && store.frozenDays.has(dayIndex);
-    const studied = !isFuture && !frozen && (diffDays === 0 || Math.abs(dayIndex) % 4 !== 1);
-    const xp = studied ? (Math.abs(dayIndex) % 3 === 0 ? 12 : 35) : 0;
+    const isToday = dayIndex === PREVIEW_TODAY_STATS.day_index;
+    const isYesterday = dayIndex === PREVIEW_YESTERDAY_STATS.day_index;
+    const frozen = !isToday && store.frozenDays.has(dayIndex);
+    const studied =
+      isToday ||
+      (isYesterday && !allowFreezeYesterday && !frozen) ||
+      (!isFuture && !isYesterday && !frozen && Math.abs(dayIndex) % 4 !== 1);
+    const xp = isToday
+      ? store.todayXp
+      : isYesterday
+        ? studied
+          ? PREVIEW_YESTERDAY_STATS.xp
+          : 0
+        : studied
+          ? Math.abs(dayIndex) % 3 === 0
+            ? 12
+            : 35
+          : 0;
     const goalMet = studied && xp >= store.dailyGoalXp;
+    const reviews = isToday
+      ? PREVIEW_TODAY_STATS.reviews
+      : isYesterday
+        ? studied
+          ? PREVIEW_YESTERDAY_STATS.reviews
+          : 0
+        : studied
+          ? 18 + (Math.abs(dayIndex) % 15)
+          : 0;
+    const tasksCompleted = isToday
+      ? PREVIEW_TODAY_STATS.tasks_completed
+      : isYesterday
+        ? studied
+          ? PREVIEW_YESTERDAY_STATS.tasks_completed
+          : 0
+        : studied && Math.abs(dayIndex) % 2 === 0
+          ? 1
+          : 0;
+    const habitsCompleted = isToday
+      ? PREVIEW_TODAY_STATS.habits_completed
+      : isYesterday
+        ? studied
+          ? PREVIEW_YESTERDAY_STATS.habits_completed
+          : 0
+        : studied && Math.abs(dayIndex) % 3 === 0
+          ? 1
+          : 0;
     const mStr = String(month).padStart(2, "0");
     const dStr = String(dom).padStart(2, "0");
     days.push({
@@ -179,9 +217,9 @@ function buildCalendar(year: number, month: number): StreakCalendarDto {
       goal_met: goalMet,
       frozen,
       xp,
-      reviews: studied ? 18 + (Math.abs(dayIndex) % 15) : 0,
-      tasks_completed: studied && Math.abs(dayIndex) % 2 === 0 ? 1 : 0,
-      habits_completed: studied && Math.abs(dayIndex) % 3 === 0 ? 1 : 0,
+      reviews,
+      tasks_completed: tasksCompleted,
+      habits_completed: habitsCompleted,
     });
   }
 
@@ -204,7 +242,9 @@ function buildCalendar(year: number, month: number): StreakCalendarDto {
     freeze_tokens_held: store.freezeTokensHeld,
     freeze_token_cap: 3,
     can_freeze_day:
-      store.freezeTokensHeld > 0 && !store.frozenDays.has(TODAY_INDEX - 1) ? TODAY_INDEX - 1 : null,
+      allowFreezeYesterday && store.freezeTokensHeld > 0 && !store.frozenDays.has(TODAY_INDEX - 1)
+        ? TODAY_INDEX - 1
+        : null,
     days,
   };
 }

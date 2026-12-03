@@ -1399,6 +1399,7 @@ mod tests {
             usn: -1,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }];
         for top in 0..4_i64 {
             decks.push(Deck {
@@ -1410,6 +1411,7 @@ mod tests {
                 usn: -1,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             });
         }
 

@@ -8,10 +8,16 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{CoreError, CoreResult};
-use crate::ipc::{FieldDirection, FieldSummary, TemplateSummary};
+use crate::ipc::{FieldDirection, FieldKind, FieldSummary, NotetypeOrigin, TemplateSummary};
 
 /// Stable key inside `notetypes.config` JSON (`D47` #1, `AGENTS.md` stable ids).
 pub const KEEPSAKE_PRESET_CONFIG_KEY: &str = "keepsakePreset";
+
+/// Stable key inside `notetypes.config` JSON marking imported note types (`NTR2-META`).
+pub const KEEPSAKE_ORIGIN_CONFIG_KEY: &str = "keepsakeOrigin";
+
+/// Value stored under [`KEEPSAKE_ORIGIN_CONFIG_KEY`] by `.apkg` / `.colpkg` import.
+pub const KEEPSAKE_ORIGIN_IMPORT_VALUE: &str = "import";
 
 /// Current `NotetypePreset` schema version.
 pub const PRESET_VERSION: u32 = 1;
@@ -72,6 +78,14 @@ pub const DEFAULT_CARD_CSS: &str = r#".card {
   display: inline-block;
 }
 "#;
+
+/// Canonical question template HTML for the stock Image Occlusion note type (`stock.rs`).
+pub const STOCK_IMAGE_OCCLUSION_QFMT: &str =
+    "{{Header}}<div class=\"keepsake-io-wrap\">{{Image}}{{cloze:Occlusion}}</div>";
+
+/// Canonical answer template HTML for the stock Image Occlusion note type (`stock.rs`).
+pub const STOCK_IMAGE_OCCLUSION_AFMT: &str =
+    "{{Header}}<div class=\"keepsake-io-wrap\">{{Image}}{{cloze:Occlusion}}</div><br><span class=\"keepsake-extra\">{{Back Extra}}</span>";
 
 const ANKI_STOCK_CARD_CSS: &str = ".card { font-family: arial; font-size: 20px; text-align: center; color: black; background-color: white; }";
 
@@ -259,6 +273,74 @@ pub struct SlotSpec {
     pub id: &'static str,
     pub required: bool,
     pub default_field: &'static str,
+}
+
+/// Ordered list of all 7 built-in Simple-mode layouts.
+pub const ALL_LAYOUTS: [LayoutId; 7] = [
+    LayoutId::Basic,
+    LayoutId::BasicReversed,
+    LayoutId::Cloze,
+    LayoutId::TypeIn,
+    LayoutId::AudioText,
+    LayoutId::ImageText,
+    LayoutId::LanguageCard,
+];
+
+/// Serializable slot specification returned by `list_notetype_layouts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LayoutSlotSpecDto {
+    pub id: String,
+    pub required: bool,
+    pub default_field: String,
+    pub kind: FieldKind,
+}
+
+/// Single-source layout metadata entry for the Simple-mode UI (`layout_slots`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LayoutCatalogEntry {
+    pub layout: LayoutId,
+    #[ts(type = "number")]
+    pub kind: i64,
+    pub supports_reverse: bool,
+    pub template_count: usize,
+    pub slots: Vec<LayoutSlotSpecDto>,
+}
+
+/// Returns the single-source layout catalog derived from [`layout_slots`].
+pub fn layout_catalog() -> Vec<LayoutCatalogEntry> {
+    ALL_LAYOUTS
+        .iter()
+        .map(|&layout| {
+            let slots = layout_slots(layout)
+                .iter()
+                .map(|s| LayoutSlotSpecDto {
+                    id: s.id.to_string(),
+                    required: s.required,
+                    default_field: s.default_field.to_string(),
+                    kind: match s.id {
+                        "audio" => FieldKind::Audio,
+                        "image" => FieldKind::Image,
+                        _ => FieldKind::Text,
+                    },
+                })
+                .collect();
+            LayoutCatalogEntry {
+                layout,
+                kind: if layout == LayoutId::Cloze { 1 } else { 0 },
+                supports_reverse: layout == LayoutId::LanguageCard,
+                template_count: if layout == LayoutId::BasicReversed {
+                    2
+                } else {
+                    1
+                },
+                slots,
+            }
+        })
+        .collect()
 }
 
 /// Ordered slot definitions for each built-in layout.
@@ -1014,6 +1096,8 @@ fn compile_style_css(style: &StyleOptions) -> String {
 }
 
 /// Deterministic SHA-256 hex digest over compiled templates and CSS.
+/// Keep byte layout in parity with TS `computeCompiledDigest` (`simplePresetHelpers.ts`),
+/// verified by `compiled_digest_parity_matches_ts` and `simplePresetHelpers.parity.test.ts`.
 pub fn compute_compiled_digest(templates: &[CompiledTemplate], css: &str) -> String {
     let mut buf = Vec::new();
     let push_str = |b: &mut Vec<u8>, s: &str| {
@@ -1142,11 +1226,81 @@ pub fn is_image_occlusion_config(config_json: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Set `"keepsakeOrigin": "import"` inside a `notetypes.config` JSON string for
+/// newly imported note types (`NTR2-META`), preserving all existing config keys.
+pub fn with_imported_origin_in_config(config_json: &str) -> String {
+    let mut map = match serde_json::from_str::<serde_json::Value>(config_json) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    map.insert(
+        KEEPSAKE_ORIGIN_CONFIG_KEY.to_string(),
+        serde_json::Value::String(KEEPSAKE_ORIGIN_IMPORT_VALUE.to_string()),
+    );
+    serde_json::Value::Object(map).to_string()
+}
+
+fn is_stock_image_occlusion(
+    kind: i64,
+    templates: &[TemplateSummary],
+    css: &str,
+    config_json: &str,
+) -> bool {
+    if kind != 1 || !is_image_occlusion_config(config_json) {
+        return false;
+    }
+    if normalize_ws(css) != normalize_ws(DEFAULT_CARD_CSS) {
+        return false;
+    }
+    let [tmpl] = templates else {
+        return false;
+    };
+    normalize_template_ws(&tmpl.qfmt) == STOCK_IMAGE_OCCLUSION_QFMT
+        && normalize_template_ws(&tmpl.afmt) == STOCK_IMAGE_OCCLUSION_AFMT
+}
+
+/// Classify a note type into `builtin | imported | user` (`NTR2-META`, `NTR2-REV-5`):
+/// - `builtin` iff [`detect_stock_preset`] matches strictly (`D47` #2) or it is an unmodified stock Image Occlusion type
+/// - `imported` if config carries non-null `originalStockKind` or `keepsakeOrigin == "import"`
+/// - `user` otherwise.
+pub fn classify_notetype_origin(
+    kind: i64,
+    fields: &[FieldSummary],
+    templates: &[TemplateSummary],
+    config_json: &str,
+) -> NotetypeOrigin {
+    let parsed = serde_json::from_str::<serde_json::Value>(config_json).ok();
+    let css = parsed
+        .as_ref()
+        .and_then(|v| v.get("css"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if detect_stock_preset(kind, fields, templates, css, config_json).is_some()
+        || is_stock_image_occlusion(kind, templates, css, config_json)
+    {
+        return NotetypeOrigin::Builtin;
+    }
+    let is_imported = parsed.as_ref().is_some_and(|v| {
+        v.get("originalStockKind").is_some_and(|k| !k.is_null())
+            || v.get(KEEPSAKE_ORIGIN_CONFIG_KEY)
+                .and_then(serde_json::Value::as_str)
+                == Some(KEEPSAKE_ORIGIN_IMPORT_VALUE)
+    });
+    if is_imported {
+        NotetypeOrigin::Imported
+    } else {
+        NotetypeOrigin::User
+    }
+}
+
 /// Strict whitespace-normalized stock detector (`D47` #2).
 ///
 /// Returns `Some(NotetypePreset)` in `Simple` mode ONLY when both templates
 /// and CSS match a built-in stock pattern exactly after whitespace
 /// normalization. Never mutates templates or CSS.
+/// Keep matching rules in parity with TS `detectStockPresetClient` (`simplePresetHelpers.ts`),
+/// verified by `strict_stock_detector_matches_only_exact_whitespace_normalized_stock` and
+/// `simplePresetHelpers.parity.test.ts`.
 pub fn detect_stock_preset(
     kind: i64,
     fields: &[FieldSummary],
@@ -1833,5 +1987,230 @@ mod tests {
         )];
         let clean = lint_templates(0, &fields, &special, DEFAULT_CARD_CSS);
         assert!(clean.is_empty(), "expected no lint hints, got {clean:?}");
+    }
+
+    #[test]
+    fn layout_catalog_matches_layout_slots_for_all_seven_layouts() {
+        let catalog = layout_catalog();
+        assert_eq!(catalog.len(), 7);
+        for entry in &catalog {
+            let expected = layout_slots(entry.layout);
+            assert_eq!(entry.slots.len(), expected.len());
+            for (dto, spec) in entry.slots.iter().zip(expected.iter()) {
+                assert_eq!(dto.id, spec.id);
+                assert_eq!(dto.required, spec.required);
+                assert_eq!(dto.default_field, spec.default_field);
+            }
+        }
+        let cloze = catalog
+            .iter()
+            .find(|e| e.layout == LayoutId::Cloze)
+            .unwrap();
+        assert_eq!(cloze.kind, 1);
+        let reversed = catalog
+            .iter()
+            .find(|e| e.layout == LayoutId::BasicReversed)
+            .unwrap();
+        assert_eq!(reversed.template_count, 2);
+        let lang = catalog
+            .iter()
+            .find(|e| e.layout == LayoutId::LanguageCard)
+            .unwrap();
+        assert!(lang.supports_reverse);
+    }
+
+    #[test]
+    fn compiled_digest_parity_matches_ts() {
+        let stock_basic_templates = vec![CompiledTemplate {
+            name: "Card 1".to_string(),
+            qfmt: "{{Front}}".to_string(),
+            afmt: "{{FrontSide}}\n\n<hr id=\"answer\">\n\n{{Back}}".to_string(),
+        }];
+        let stock_basic_css =
+            ".card { font-family: arial; font-size: 20px; text-align: center; color: black; background-color: white; }";
+        assert_eq!(
+            compute_compiled_digest(&stock_basic_templates, stock_basic_css),
+            "06fe26460283c319da3d604a5d67ffcc400839efc53a99805d11d56467e23359"
+        );
+
+        let language_templates = vec![
+            CompiledTemplate {
+                name: "Recognition".to_string(),
+                qfmt: "<div dir=\"auto\">{{Word}}</div>\n{{#Reading}}<div class=\"reading\">{{Reading}}</div>{{/Reading}}".to_string(),
+                afmt: "{{FrontSide}}\n<hr id=\"answer\">\n<div dir=\"auto\">{{Meaning}}</div>".to_string(),
+            },
+            CompiledTemplate {
+                name: "Recall".to_string(),
+                qfmt: "<div dir=\"auto\">{{Meaning}}</div>".to_string(),
+                afmt: "{{FrontSide}}\n<hr id=\"answer\">\n<div dir=\"auto\">{{Word}}</div>".to_string(),
+            },
+        ];
+        let language_css =
+            ".card { font-family: sans-serif; font-size: 1.15rem; text-align: start; }\n.reading { color: hsl(var(--primary)); }";
+        assert_eq!(
+            compute_compiled_digest(&language_templates, language_css),
+            "e004b4dbdee34e6a4036284fb36bec98023430da7b009a589ee4b13826c9d6ab"
+        );
+    }
+
+    #[test]
+    fn ntr6b_catalog_and_styled_presets_match_ts_digests() {
+        let cases: &[(&str, LayoutId, &[&str], StyleOptions, &str)] = &[
+            (
+                "basic",
+                LayoutId::Basic,
+                &["Front", "Back"],
+                StyleOptions::default(),
+                "b85d3c9722073ad50348ffe7f6af26439fe8589b487d9fe1c1dd0ae010c7b23d",
+            ),
+            (
+                "basic-reversed",
+                LayoutId::BasicReversed,
+                &["Front", "Back"],
+                StyleOptions::default(),
+                "22fb7f39f0321803d2ccef0103de2ca2812a920665d4951f59defab1f95cf625",
+            ),
+            (
+                "cloze",
+                LayoutId::Cloze,
+                &["Text", "Extra"],
+                StyleOptions::default(),
+                "c1be5624dfe5f35a694b98639f8099b85aded0d8cd19b275036497934d286183",
+            ),
+            (
+                "type-in",
+                LayoutId::TypeIn,
+                &["Front", "Back"],
+                StyleOptions::default(),
+                "05ebb11f25db68f281adc90ac0edb3c1cc0408f2423ce3fd061c2eb11350d13a",
+            ),
+            (
+                "audio-text",
+                LayoutId::AudioText,
+                &["Audio", "Meaning", "Transcript", "Notes"],
+                StyleOptions::default(),
+                "17ed44cf52dc687760350d0d49a51b44f73aa19a21f3f32dfd09e1648b1e196c",
+            ),
+            (
+                "image-text",
+                LayoutId::ImageText,
+                &["Image", "Label", "Prompt", "Notes"],
+                StyleOptions::default(),
+                "085413d1b836ef80de0729ab29d1f409e72679262b9e7c4a0e48f7a30b8456cb",
+            ),
+            (
+                "language-card",
+                LayoutId::LanguageCard,
+                &[
+                    "Word", "Meaning", "Reading", "IPA", "Audio", "Example", "Notes",
+                ],
+                StyleOptions::default(),
+                "73459f53ca56eff62fd1d71dc23b1cc95ae392e21b6c46a4f9a04d1592966a94",
+            ),
+            (
+                "clean-sans-forest-paper",
+                LayoutId::Basic,
+                &["Front", "Back"],
+                StyleOptions {
+                    preset: StylePresetId::CleanSans,
+                    font: StyleFont::CleanSans,
+                    size: StyleSize::Lg,
+                    align: StyleAlign::Center,
+                    accent: StyleAccent::Forest,
+                    surface: StyleSurface::SoftPaper,
+                    divider: StyleDivider::AccentBar,
+                },
+                "7b39a29555486caa7f1e0f0b4f37436bb3e4607d3b05e8fe5de37b47fcd70462",
+            ),
+            (
+                "dark-scholar-bordered",
+                LayoutId::Basic,
+                &["Front", "Back"],
+                StyleOptions {
+                    preset: StylePresetId::LibraryScholar,
+                    font: StyleFont::ClassicSerif,
+                    size: StyleSize::Xl,
+                    align: StyleAlign::Auto,
+                    accent: StyleAccent::HighContrast,
+                    surface: StyleSurface::Bordered,
+                    divider: StyleDivider::None,
+                },
+                "f8e689bc1ea2798cf1c0bf0c77e43612e50f4d3df66c10398e309a6a345c3aea",
+            ),
+        ];
+
+        assert!(cases.len() >= 9);
+        for (label, layout, field_names, style, expected_hex) in cases {
+            let mut preset = NotetypePreset::for_layout(*layout);
+            preset.style = style.clone();
+            let fields: Vec<FieldSummary> = field_names
+                .iter()
+                .enumerate()
+                .map(|(ord, name)| field(ord as i64, name))
+                .collect();
+            let compiled = compile_preset(&preset, &fields)
+                .unwrap_or_else(|e| panic!("{label} must compile cleanly: {e:?}"));
+            assert_eq!(
+                compiled.compiled_digest, *expected_hex,
+                "digest mismatch for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn ntr2_rev5_classify_notetype_origin_detects_stock_image_occlusion() {
+        let fields = vec![
+            field(0, "Occlusion"),
+            field(1, "Image"),
+            field(2, "Header"),
+            field(3, "Back Extra"),
+            field(4, "Comments"),
+        ];
+        let stock_io_tmpls = vec![tmpl(
+            0,
+            "Card 1",
+            "{{Header}}  <div class=\"keepsake-io-wrap\">\n{{Image}}{{cloze:Occlusion}}</div>",
+            "{{Header}}<div class=\"keepsake-io-wrap\">{{Image}}{{cloze:Occlusion}}</div><br><span class=\"keepsake-extra\">{{Back Extra}}</span>",
+        )];
+        let css_escaped = serde_json::to_string(DEFAULT_CARD_CSS).unwrap();
+        let top_level_cfg = format!(
+            r#"{{"css":{css_escaped},"kind":"image-occlusion","occlusionMode":"hideAllGuessOne"}}"#
+        );
+        let nested_cfg =
+            format!(r#"{{"css":{css_escaped},"extra_config":{{"kind":"image-occlusion"}}}}"#);
+
+        assert_eq!(
+            classify_notetype_origin(1, &fields, &stock_io_tmpls, &top_level_cfg),
+            NotetypeOrigin::Builtin
+        );
+        assert_eq!(
+            classify_notetype_origin(1, &fields, &stock_io_tmpls, &nested_cfg),
+            NotetypeOrigin::Builtin
+        );
+
+        // Modified template or CSS stays User
+        let modified_tmpls = vec![tmpl(
+            0,
+            "Card 1",
+            "{{Header}}<div class=\"custom-io\">{{Image}}{{cloze:Occlusion}}</div>",
+            "{{Header}}{{Back Extra}}",
+        )];
+        assert_eq!(
+            classify_notetype_origin(1, &fields, &modified_tmpls, &top_level_cfg),
+            NotetypeOrigin::User
+        );
+        let custom_css_cfg = r#"{"css":".card { color: red; }","kind":"image-occlusion"}"#;
+        assert_eq!(
+            classify_notetype_origin(1, &fields, &stock_io_tmpls, custom_css_cfg),
+            NotetypeOrigin::User
+        );
+
+        // Imported modified IO stays Imported
+        let imported_cfg =
+            r#"{"css":".card { color: red; }","kind":"image-occlusion","originalStockKind":1}"#;
+        assert_eq!(
+            classify_notetype_origin(1, &fields, &stock_io_tmpls, imported_cfg),
+            NotetypeOrigin::Imported
+        );
     }
 }

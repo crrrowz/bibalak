@@ -51,6 +51,7 @@ import type {
   ImportSummary,
   IntegrityReport,
   IpcError,
+  LayoutCatalogEntry,
   MatrixBoardDto,
   MatrixQuadrantDto,
   MediaLibraryFilter,
@@ -66,8 +67,11 @@ import type {
   PluginDeckDto,
   PluginInfo,
   PluginNoteDto,
+  PostponeOutcome,
+  PostponeTarget,
   ProgressDay,
   ProgressSummaryDto,
+  ProgressWindowDto,
   PurchaseResultDto,
   QuadrantKey,
   QualityNoteEdit,
@@ -126,6 +130,8 @@ export const ipc = {
   deleteDeck: (id: number) => invoke<void>("delete_deck", { id }),
   setDeckCollapsed: (deckId: number, collapsed: boolean) =>
     invoke<void>("set_deck_collapsed", { deckId, collapsed }),
+  setDeckRemoteImages: (deckId: number, allow: boolean | null) =>
+    invoke<void>("set_deck_remote_images", { deckId, allow }),
 
   // Full deck config (M14)
   getDeckConfig: (deckId: number) => invoke<DeckConfig>("get_deck_config", { deckId }),
@@ -226,6 +232,19 @@ export const ipc = {
     }),
   saveNotetypePreset: (notetypeId: number, preset: NotetypePreset, confirmRemove = false) =>
     invoke<NotetypeDetail>("save_notetype_preset", { notetypeId, preset, confirmRemove }),
+  listNotetypeLayouts: () => invoke<LayoutCatalogEntry[]>("list_notetype_layouts"),
+  previewNotetypePreset: (
+    notetypeId: number,
+    preset: NotetypePreset,
+    templateOrd: number,
+    noteId?: number | null,
+  ) =>
+    invoke<RenderedPreview>("preview_notetype_preset", {
+      notetypeId,
+      preset,
+      templateOrd,
+      noteId: noteId ?? null,
+    }),
   lintNotetype: (notetypeId: number, qfmt?: string, afmt?: string, css?: string) =>
     invoke<TemplateLintHint[]>("lint_notetype", {
       notetypeId,
@@ -341,6 +360,8 @@ export const ipc = {
   unsuspendCards: (cardIds: number[]) => invoke<void>("unsuspend_cards", { cardIds }),
   buryCards: (cardIds: number[]) => invoke<void>("bury_cards", { cardIds }),
   unburyCards: (cardIds: number[]) => invoke<void>("unbury_cards", { cardIds }),
+  postponeCards: (cardIds: number[], target: PostponeTarget) =>
+    invoke<PostponeOutcome>("postpone_cards", { cardIds, target }),
   setCardFlag: (cardIds: number[], flag: number) =>
     invoke<void>("set_card_flag", { cardIds, flag }),
   forgetCards: (cardIds: number[], resetCounts: boolean) =>
@@ -356,7 +377,10 @@ export const ipc = {
   previewCard: (cardId: number) => invoke<CardPreviewDto>("preview_card", { cardId }),
 
   // Undo
-  undo: () => invoke<ExtendedUndoAction | null>("undo"),
+  undo: (entryId?: number) =>
+    entryId === undefined
+      ? invoke<ExtendedUndoAction | null>("undo")
+      : invoke<ExtendedUndoAction | null>("undo", { entryId }),
   undoStatus: () => invoke<ExtendedUndoAction | null>("undo_status"),
   undoHistory: (page = 0) => invoke<UndoHistoryPageDto>("undo_history", { page }),
 
@@ -479,6 +503,11 @@ export const ipc = {
   yesterdaySummary: async () =>
     (await invoke<YesterdaySummaryDto | null>("yesterday_summary")) ?? null,
   dismissYesterdaySummary: (day: number) => invoke<void>("dismiss_yesterday_summary", { day }),
+  getProgressWindow: (deckId: number | null = null) =>
+    invoke<ProgressWindowDto>("get_progress_window", {
+      deckId,
+      tzOffsetMinutes: -new Date().getTimezoneOffset(),
+    }),
 
   // Productivity (M1)
   listTaskLists: () => invoke<TaskListDto[]>("list_task_lists"),
@@ -626,7 +655,19 @@ export function isTauri(): boolean {
 }
 
 /** Narrow an unknown rejection to its human-readable message. */
+export function isUndoConflictError(error: unknown): boolean {
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    "kind" in error &&
+    (error as IpcError).kind === "undo-conflict",
+  );
+}
+
 export function errorMessage(error: unknown): string {
+  if (isUndoConflictError(error)) {
+    return t("activity.cantUndoChanged");
+  }
   if (error && typeof error === "object" && "message" in error) {
     return String((error as IpcError).message);
   }

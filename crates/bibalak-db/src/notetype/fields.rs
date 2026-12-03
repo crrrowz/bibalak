@@ -5,7 +5,7 @@ use bibalak_core::ipc::{
 use bibalak_core::notetype_preset::{
     remove_field_from_preset_config, rename_field_in_preset_config, CompiledTemplate,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::templates::{rewrite_template_field, template_uses_field};
 use super::{bump_schema_mod, err, FIELD_SEP};
@@ -27,7 +27,7 @@ fn check_field_name_syntax(name: &str) -> CoreResult<&str> {
 
 /// Lower-cased names of the note type's fields, except `skip_ord`.
 fn other_field_names(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     skip_ord: Option<i64>,
 ) -> CoreResult<Vec<String>> {
@@ -48,12 +48,7 @@ fn other_field_names(
         .collect())
 }
 
-pub fn add_field(
-    tx: &Transaction<'_>,
-    notetype_id: i64,
-    name: &str,
-    now_ms: i64,
-) -> CoreResult<()> {
+pub fn add_field(tx: &Connection, notetype_id: i64, name: &str, now_ms: i64) -> CoreResult<()> {
     // A taken name gets " 2", " 3", … (Anki rejects duplicates, case-insensitive).
     let base = check_field_name_syntax(name)?;
     let taken = other_field_names(tx, notetype_id, None)?;
@@ -161,12 +156,7 @@ pub fn check_field_remove(
     })
 }
 
-pub fn remove_field(
-    tx: &Transaction<'_>,
-    notetype_id: i64,
-    ord: i64,
-    now_ms: i64,
-) -> CoreResult<()> {
+pub fn remove_field(tx: &Connection, notetype_id: i64, ord: i64, now_ms: i64) -> CoreResult<()> {
     let field_count: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM fields WHERE notetype_id = ?1",
@@ -276,7 +266,7 @@ pub fn remove_field(
 }
 
 pub fn rename_field(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     notetype_id: i64,
     ord: i64,
     name: &str,

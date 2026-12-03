@@ -4,7 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockGameDepthLv10, mockGameDepthStarter } from "@/dev/mocks/gameDepth";
 import { NotificationToastHost } from "@/features/notifications/NotificationToastHost";
-import { initNotificationsFromStorage } from "@/features/notifications/notificationStore";
+import {
+  initNotificationsFromStorage,
+  useNotificationStore,
+} from "@/features/notifications/notificationStore";
 import { setLocale } from "@/lib/i18n";
 import * as ipcModule from "@/lib/ipc";
 import * as styleAudio from "@/lib/styleAudio";
@@ -88,6 +91,9 @@ describe("unlock_toast_acknowledges_and_banner_once (14e / 16h)", () => {
     expect(screen.getAllByText("Granted 15 unlocks from past study").length).toBeGreaterThanOrEqual(
       1,
     );
+    const notifLinks = useNotificationStore.getState().items.map((i) => i.link);
+    expect(notifLinks).toContain("/progress?tab=stable");
+    expect(notifLinks).toContain("/progress?tab=all#achievements");
 
     const user = userEvent.setup();
     await user.keyboard("{Escape}");

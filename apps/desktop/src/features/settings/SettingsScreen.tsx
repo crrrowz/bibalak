@@ -12,6 +12,7 @@ import {
   Puzzle,
   RotateCcw,
   Search,
+  Shield,
   Sliders,
   Sparkles,
   Volume2,
@@ -51,6 +52,7 @@ import { BackupSection } from "./BackupSection";
 import { MaintenanceSection } from "./MaintenanceSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { PluginManagerSection } from "./PluginManagerSection";
+import { PrivacySection } from "./PrivacySection";
 import { RolloverSection } from "./RolloverSection";
 import { UpdateSection } from "./UpdateSection";
 import { useUpdateCheck } from "./updateCheck";
@@ -67,6 +69,7 @@ export type SettingsCategory =
   | "maintenance"
   | "plugins"
   | "updates"
+  | "privacy"
   | "about";
 
 interface CategoryDef {
@@ -167,6 +170,15 @@ const CATEGORIES: CategoryDef[] = [
     keywords: "updates version release check التحديثات الإصدار",
     icon: ArrowDownCircle,
     desktopOnly: true,
+  },
+  {
+    id: "privacy",
+    labelKey: "settings.category.privacy",
+    descKey: "settings.category.privacyDesc",
+    helpKey: "settings.category.privacyHelp",
+    keywords:
+      "privacy remote images internet tracking ip block ask الخصوصية الصور البعيدة الإنترنت حظر",
+    icon: Shield,
   },
   {
     id: "about",
@@ -694,6 +706,8 @@ export function SettingsScreen() {
               {effectiveCategory === "plugins" && tauri && <PluginManagerSection />}
 
               {effectiveCategory === "updates" && tauri && <UpdateSection />}
+
+              {effectiveCategory === "privacy" && <PrivacySection />}
 
               {effectiveCategory === "about" && (
                 <div className="space-y-6">

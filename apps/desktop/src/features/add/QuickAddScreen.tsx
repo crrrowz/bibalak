@@ -140,6 +140,7 @@ export function QuickAddScreen() {
           onDestroyEditor={onDestroyEditor}
           options={options}
           mediaFieldKind={mediaKind}
+          allowRemoteImages={false}
           onCtrlEnter={() => {
             if (!composer.add.isPending) composer.add.mutate();
           }}

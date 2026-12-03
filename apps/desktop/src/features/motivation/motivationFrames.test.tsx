@@ -35,7 +35,7 @@ vi.mock("@tanstack/react-router", async () => {
       </a>
     ),
     Outlet: () => <div>outlet</div>,
-    useMatchRoute: () => (opts: { to: string }) => opts.to === "/quests",
+    useMatchRoute: () => (opts: { to: string }) => opts.to === "/progress",
   };
 });
 
@@ -99,15 +99,18 @@ describe("Cycle 3 motivation shared frames & mocks (16d)", () => {
     expect(screen.getAllByText("Daily challenges").length).toBeGreaterThanOrEqual(2);
   });
 
-  it.each([
-    ["default", "Daily challenges"],
-    ["scholar", "Assignments & honors"],
-    ["game", "Quests"],
-  ] as const)("shows Quests nav link in %s style", (style, navLabel) => {
-    useStyle.getState().setStyle(style);
-    render(<AppShell />);
-    expect(screen.getByRole("link", { name: navLabel })).toHaveAttribute("href", "/quests");
-  });
+  it.each(["default", "scholar", "game"] as const)(
+    "PROG3-NAV: shows single Progress nav link in %s style (replacing Quests & Stats)",
+    (style) => {
+      useStyle.getState().setStyle(style);
+      render(<AppShell />);
+      expect(screen.getByRole("link", { name: "Progress" })).toHaveAttribute("href", "/progress");
+      expect(screen.queryByRole("link", { name: "Stats" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Daily challenges" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Assignments & honors" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Quests" })).not.toBeInTheDocument();
+    },
+  );
 
   it("motivationMocks supports stateful goal update, freeze, comeback dismiss, and onboarding", () => {
     const getState = motivationMocks.get_motivation_state as () => MotivationStateDto;

@@ -31,22 +31,28 @@ export function ForecastChart({
   today,
   onDrill,
   deckName,
+  days = FORECAST_DAYS,
 }: {
   forecast: DayCount[];
   backlogCount: number;
   today: number;
   onDrill: (query: string) => void;
   deckName: string | null;
+  days?: number;
 }) {
   const map = new Map(forecast.map((d) => [d.day, d.count]));
   const data = [
-    {
-      label: t("stats.forecast.overdueLabel"),
-      count: backlogCount,
-      isBacklog: true,
-      dayOffset: null as number | null,
-    },
-    ...Array.from({ length: FORECAST_DAYS + 1 }, (_, i) => ({
+    ...(backlogCount > 0 || days === FORECAST_DAYS
+      ? [
+          {
+            label: t("stats.forecast.overdueLabel"),
+            count: backlogCount,
+            isBacklog: true,
+            dayOffset: null as number | null,
+          },
+        ]
+      : []),
+    ...Array.from({ length: days + 1 }, (_, i) => ({
       label: i === 0 ? t("stats.forecast.today") : `+${formatNumber(i)}`,
       count: map.get(i) ?? 0,
       isBacklog: false,
@@ -62,7 +68,7 @@ export function ForecastChart({
         <ExportButton filename="forecast" rows={data} />
       </div>
       <p className="mb-2 text-xs text-muted-foreground tabular-nums">
-        {tn("stats.forecast.summary", dueTotal)}
+        {tn(days <= 7 ? "progress.week.forecastSummary" : "stats.forecast.summary", dueTotal)}
         {backlogCount > 0 ? (
           <> {t("stats.forecast.overdue", { count: formatNumber(backlogCount) })}</>
         ) : null}
@@ -70,7 +76,7 @@ export function ForecastChart({
       <ResponsiveContainer width="100%" height={200}>
         <BarChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -20 }}>
           <CartesianGrid {...gridProps} />
-          <XAxis dataKey="label" {...axisProps} interval={4} />
+          <XAxis dataKey="label" {...axisProps} interval={days <= 7 ? 0 : 4} />
           <YAxis allowDecimals={false} {...axisProps} />
           <Tooltip
             contentStyle={tooltipStyle}

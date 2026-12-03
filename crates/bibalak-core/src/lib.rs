@@ -44,12 +44,12 @@ pub use model::{
 };
 pub use ports::{
     BrowseStore, Clock, DeckStore, GameStore, MaintenanceStore, MediaEntry, MediaStore, NoteStore,
-    NotetypeStore, ParsedTextNote, ProductivityStore, ProgressStore, SchedulerSet, Storage,
-    StudyStore, SyncStore, SystemClock, TextImportOutcome,
+    NotetypeStore, ParsedTextNote, PersistedUndoRow, ProductivityStore, ProgressStore,
+    SchedulerSet, Storage, StudyStore, SyncStore, SystemClock, TextImportOutcome, UndoStore,
 };
 pub use scheduling::{
     AnswerOutcome, CardPhase, CardState, Interval, RatingPreviews, SchedConfig, SchedContext,
     Scheduler,
 };
 pub use sync::{Grave, MergeSummary, SyncDelta, SyncTag, MAX_FUTURE_DRIFT_MS};
-pub use undo::UndoAction;
+pub use undo::{UndoAction, UndoEntryStatus, UndoHistoryEntry, UndoHistoryPage};

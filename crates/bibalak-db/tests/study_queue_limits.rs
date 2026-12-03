@@ -615,7 +615,7 @@ fn suspend_bury_move_options_limit_undo_and_delete_notes_clears_undo() {
 
     // Bury -> undo restores active queue
     c.bury_cards(&[ids[0]]).unwrap();
-    assert_eq!(c.storage().card_queue(ids[0]).unwrap(), Some(-2));
+    assert_eq!(c.storage().card_queue(ids[0]).unwrap(), Some(-3));
     c.undo().unwrap();
     assert_eq!(c.storage().card_queue(ids[0]).unwrap(), Some(0));
 
@@ -637,12 +637,18 @@ fn suspend_bury_move_options_limit_undo_and_delete_notes_clears_undo() {
     c.undo().unwrap();
     assert_eq!(c.get_deck_options(d1.id).unwrap(), (20, 200));
 
-    // Delete note -> clears undo history so stale undo cannot run
+    // Delete note -> undoable (restores note and its cards, ADR-041)
     let note_id = c.study_card(ids[1]).unwrap().unwrap().note_id;
     c.suspend_cards(&[ids[0]]).unwrap();
     assert!(c.undo_status().is_some());
     c.delete_notes(&[note_id]).unwrap();
-    assert!(c.undo_status().is_none());
+    assert_eq!(
+        c.undo_status(),
+        Some(bibalak_core::undo::UndoAction::DeleteNote { count: 1 })
+    );
+    assert!(c.study_card(ids[1]).unwrap().is_none());
+    c.undo().unwrap();
+    assert!(c.study_card(ids[1]).unwrap().is_some());
 }
 
 #[test]

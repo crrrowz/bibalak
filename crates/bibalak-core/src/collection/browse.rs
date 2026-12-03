@@ -124,22 +124,40 @@ impl Collection {
             return Ok(0);
         }
         let now = self.clock.now_ms();
-        let prev = self.storage.find_replace_notes(
-            note_ids,
-            field_name,
-            find,
-            replace,
-            use_regex,
-            case_sensitive,
-            include_html,
-            now,
-        )?;
-        let count = prev.len() as u32;
-        if count > 0 {
+        let updated_ids = self.run_undoable_tx(|| {
+            let pre_versions = self.storage.note_versions(note_ids)?;
+            let prev = self.storage.find_replace_notes(
+                note_ids,
+                field_name,
+                find,
+                replace,
+                use_regex,
+                case_sensitive,
+                include_html,
+                now,
+            )?;
+            let count = prev.len() as u32;
+            if count == 0 {
+                return Ok((Vec::new(), None));
+            }
             let updated_ids: Vec<i64> = prev.iter().map(|s| s.note_id).collect();
-            self.record_undo(UndoAction::FindReplace { count }, move |s, undo_now| {
-                s.restore_notes(&prev, undo_now)
-            });
+            let prev_mods = pre_versions
+                .into_iter()
+                .filter(|rv| updated_ids.contains(&rv.id))
+                .collect();
+            let expected_mods = self.storage.note_versions(&updated_ids)?;
+            let payload = crate::undo::UndoPayload::RestoreNotes {
+                notes: prev,
+                expected_mods,
+                prev_mods,
+            };
+            Ok((
+                updated_ids,
+                Some((UndoAction::FindReplace { count }, None, payload)),
+            ))
+        })?;
+        let count = updated_ids.len() as u32;
+        if count > 0 {
             self.events.emit(DomainEvent::NotesUpdated {
                 note_ids: updated_ids,
             });
@@ -203,13 +221,32 @@ impl Collection {
             });
         }
         let now = self.clock.now_ms();
-        let prev = self.storage.apply_quality_fixes(edits, now)?;
-        let note_ids: Vec<i64> = prev.iter().map(|s| s.note_id).collect();
+        let note_ids = self.run_undoable_tx(|| {
+            let edit_ids: Vec<i64> = edits.iter().map(|e| e.note_id).collect();
+            let pre_versions = self.storage.note_versions(&edit_ids)?;
+            let prev = self.storage.apply_quality_fixes(edits, now)?;
+            let note_ids: Vec<i64> = prev.iter().map(|s| s.note_id).collect();
+            let count = note_ids.len() as u32;
+            if count == 0 {
+                return Ok((Vec::new(), None));
+            }
+            let prev_mods = pre_versions
+                .into_iter()
+                .filter(|rv| note_ids.contains(&rv.id))
+                .collect();
+            let expected_mods = self.storage.note_versions(&note_ids)?;
+            let payload = crate::undo::UndoPayload::RestoreNotes {
+                notes: prev,
+                expected_mods,
+                prev_mods,
+            };
+            Ok((
+                note_ids,
+                Some((UndoAction::QualityFixes { count }, None, payload)),
+            ))
+        })?;
         let count = note_ids.len() as u32;
         if count > 0 {
-            self.record_undo(UndoAction::QualityFixes { count }, move |s, undo_now| {
-                s.restore_notes(&prev, undo_now)
-            });
             self.events.emit(DomainEvent::NotesUpdated {
                 note_ids: note_ids.clone(),
             });
@@ -232,19 +269,39 @@ impl Collection {
             return Ok(0);
         }
         let now = self.clock.now_ms();
-        let prev = self.storage.change_note_type(
-            note_ids,
-            target_notetype_id,
-            field_map,
-            template_map,
-            now,
-        )?;
-        let count = prev.len() as u32;
-        if count > 0 {
+        let updated_ids = self.run_undoable_tx(|| {
+            let pre_note_versions = self.storage.note_versions(note_ids)?;
+            let prev = self.storage.change_note_type(
+                note_ids,
+                target_notetype_id,
+                field_map,
+                template_map,
+                now,
+            )?;
+            let count = prev.len() as u32;
+            if count == 0 {
+                return Ok((Vec::new(), None));
+            }
             let updated_ids: Vec<i64> = prev.iter().map(|s| s.note_id).collect();
-            self.record_undo(UndoAction::ChangeNoteType { count }, move |s, undo_now| {
-                s.restore_note_type_changes(&prev, undo_now)
-            });
+            let prev_note_mods = pre_note_versions
+                .into_iter()
+                .filter(|rv| updated_ids.contains(&rv.id))
+                .collect();
+            let expected_note_mods = self.storage.note_versions(&updated_ids)?;
+            let expected_card_mods = self.storage.note_card_versions(&updated_ids)?;
+            let payload = crate::undo::UndoPayload::ChangeNoteType {
+                changes: prev,
+                expected_note_mods,
+                expected_card_mods,
+                prev_note_mods,
+            };
+            Ok((
+                updated_ids,
+                Some((UndoAction::ChangeNoteType { count }, None, payload)),
+            ))
+        })?;
+        let count = updated_ids.len() as u32;
+        if count > 0 {
             self.events.emit(DomainEvent::NotesUpdated {
                 note_ids: updated_ids,
             });
@@ -257,15 +314,17 @@ impl Collection {
         if card_ids.is_empty() {
             return Ok(());
         }
-        let prev = self.storage.cards_by_ids(card_ids)?;
-        self.storage
-            .move_cards_to_deck(card_ids, deck_id, self.clock.now_ms())?;
-        if !prev.is_empty() {
+        let now = self.clock.now_ms();
+        self.run_undoable_tx(|| {
+            let prev = self.storage.cards_by_ids(card_ids)?;
+            self.storage.move_cards_to_deck(card_ids, deck_id, now)?;
+            if prev.is_empty() {
+                return Ok(((), None));
+            }
             let count = prev.len() as u32;
-            self.record_undo(UndoAction::MoveCards { count }, move |s, now| {
-                s.restore_cards(&prev, now)
-            });
-        }
+            let payload = self.build_restore_cards_payload(prev)?;
+            Ok(((), Some((UndoAction::MoveCards { count }, None, payload))))
+        })?;
         self.events.emit(DomainEvent::DeckChanged { deck_id });
         Ok(())
     }

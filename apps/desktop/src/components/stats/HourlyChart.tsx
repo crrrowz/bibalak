@@ -50,7 +50,7 @@ export function HourlyChart({ hourly }: { hourly: HourlyStat[] }) {
 
   return (
     <div>
-      <div className="mb-2 flex items-center justify-end gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
         <div className="flex items-center gap-1 text-[10px] font-medium text-foreground">
           <span>{t("stats.hourly.low")}</span>
           <div className="flex overflow-hidden rounded-sm ring-1 ring-border">

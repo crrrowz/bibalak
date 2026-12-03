@@ -117,12 +117,14 @@ fn dump_deck_configs(conn: &Connection, deck_filter: Option<&str>) -> CoreResult
 fn dump_decks(conn: &Connection, deck_filter: Option<&str>) -> CoreResult<Vec<Deck>> {
     let sql = match deck_filter {
         Some(ids) => format!(
-            r#"SELECT id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered
+            r#"SELECT id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered, common
                FROM decks WHERE id IN ({ids}) ORDER BY id"#
         ),
-        None => r#"SELECT id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered
+        None => {
+            r#"SELECT id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered, common
                FROM decks ORDER BY id"#
-            .to_string(),
+                .to_string()
+        }
     };
     let mut stmt = conn.prepare(&sql).map_err(err)?;
     let rows = stmt
@@ -136,6 +138,9 @@ fn dump_decks(conn: &Connection, deck_filter: Option<&str>) -> CoreResult<Vec<De
                 usn: r.get(5)?,
                 collapsed: r.get::<_, i64>(6)? != 0,
                 is_filtered: r.get::<_, i64>(7)? != 0,
+                common_json: r
+                    .get::<_, Option<String>>(8)?
+                    .unwrap_or_else(|| "{}".into()),
             })
         })
         .map_err(err)?;

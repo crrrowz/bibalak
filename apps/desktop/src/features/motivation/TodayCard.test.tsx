@@ -154,16 +154,16 @@ describe("TodayCard (16e)", () => {
     // Due counts sum top-level decks (8 new, 3 learning, 14 review — not double-counted)
     expect(card).toHaveTextContent("8 new · 3 learning · 14 review");
 
-    // Compact 3 daily challenges line linking to /quests
+    // Compact 3 daily challenges line linking to /progress?tab=today
     const questsLink = screen.getByRole("link", { name: /Today's challenges|View all/i });
-    expect(questsLink).toHaveAttribute("href", "/quests");
+    expect(questsLink).toHaveAttribute("href", "/progress?tab=today");
     expect(questsLink).toHaveTextContent("9 / 15");
     expect(questsLink).toHaveTextContent("5 / 5");
     expect(questsLink).toHaveTextContent("1 / 2");
 
-    // Streak chip links to /streak
+    // Streak chip links to /progress?tab=month
     const streakLink = screen.getByRole("link", { name: /Open streak calendar/i });
-    expect(streakLink).toHaveAttribute("href", "/streak");
+    expect(streakLink).toHaveAttribute("href", "/progress?tab=month");
     expect(streakLink).toHaveTextContent("5 days");
 
     // Start studying CTA invokes onStudy with the next due deck

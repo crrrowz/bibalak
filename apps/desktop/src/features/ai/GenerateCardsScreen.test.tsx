@@ -58,7 +58,15 @@ describe("GenerateCardsScreen (AI1)", () => {
       },
     ]);
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 1 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "checkDuplicate").mockResolvedValue(null);
   });
@@ -114,11 +122,35 @@ describe("GenerateCardsScreen (AI1)", () => {
     });
     const listNtSpy = vi.spyOn(ipc, "listNotetypes");
     listNtSpy.mockResolvedValueOnce([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 1 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     listNtSpy.mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 1 },
-      { id: 22, name: "Cloze", kind: 1n, field_names: ["Text", "Back Extra"], note_count: 0 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
+      {
+        id: 22,
+        name: "Cloze",
+        kind: 1n,
+        field_names: ["Text", "Back Extra"],
+        note_count: 0,
+        deck_count: 0,
+        origin: "builtin",
+      },
     ]);
 
     renderScreen();
@@ -252,7 +284,15 @@ describe("GenerateCardsScreen (AI1)", () => {
       has_api_key: false,
     });
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 22, name: "Cloze", kind: 1n, field_names: ["Text", "Back Extra"], note_count: 1 },
+      {
+        id: 22,
+        name: "Cloze",
+        kind: 1n,
+        field_names: ["Text", "Back Extra"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "aiSplitText").mockResolvedValue(["Chunk 1", "Chunk 2"]);
     vi.spyOn(ipc, "aiPreviewAction").mockResolvedValue({

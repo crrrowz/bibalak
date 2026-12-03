@@ -81,6 +81,7 @@ fn bench_export_400mb_baseline() {
             usn: 0,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         notetypes: vec![Notetype {
             id: 1,

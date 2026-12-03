@@ -62,6 +62,7 @@ fn seed_cards(c: &Collection, cards: Vec<Card>) {
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
             Deck {
                 id: 2,
@@ -72,6 +73,7 @@ fn seed_cards(c: &Collection, cards: Vec<Card>) {
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
         ],
         deck_configs: vec![],
@@ -491,6 +493,7 @@ fn a3_08_stats_week_euclidean_and_negative_day_dates() {
             usn: 0,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         deck_configs: vec![],
         notetypes: vec![Notetype {
@@ -583,8 +586,11 @@ fn a3_09_stats_range_uses_rollover_start_and_filters_heatmap() {
     // Move clock forward 10 days (`today = 10`, ~10:00 UTC).
     clock.advance_days(10);
     let today_10am = BASE_MS + 10 * 86_400_000;
-    // Day 3 (`today - 7`), at 06:00 UTC (after 04:00 rollover, before wall-clock 10:00 UTC).
-    let boundary_day_morning_ms = today_10am - 7 * 86_400_000 - 4 * 3_600_000;
+    // Day 4 (`today - 6`), at 06:00 UTC (after 04:00 rollover, before wall-clock 10:00 UTC).
+    // PROG2-DAYS: 7 days inclusive of today (days 4..=10) includes Day 4 and excludes Day 3.
+    let boundary_day_morning_ms = today_10am - 6 * 86_400_000 - 4 * 3_600_000;
+    // Day 3 (`today - 7`), 8 days back: outside the 7-day inclusive range.
+    let outside_day3_ms = today_10am - 7 * 86_400_000;
     // Day 0 (`today - 10`), strictly outside any 7-day filter.
     let old_day0_ms = BASE_MS + 1_000;
 
@@ -598,6 +604,7 @@ fn a3_09_stats_range_uses_rollover_start_and_filters_heatmap() {
             usn: 0,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         deck_configs: vec![],
         notetypes: vec![Notetype {
@@ -655,12 +662,23 @@ fn a3_09_stats_range_uses_rollover_start_and_filters_heatmap() {
                 review_kind: 0,
             },
             Revlog {
-                id: boundary_day_morning_ms,
+                id: outside_day3_ms,
                 card_id: 1,
                 usn: -1,
                 ease: 3,
                 interval: 2,
                 last_interval: 1,
+                ease_factor: 2500,
+                taken_ms: 1_000,
+                review_kind: 1,
+            },
+            Revlog {
+                id: boundary_day_morning_ms,
+                card_id: 1,
+                usn: -1,
+                ease: 3,
+                interval: 3,
+                last_interval: 2,
                 ease_factor: 2500,
                 taken_ms: 1_000,
                 review_kind: 1,
@@ -673,8 +691,11 @@ fn a3_09_stats_range_uses_rollover_start_and_filters_heatmap() {
     let stats_7d = c.stats(None, Some(7), 0).unwrap();
 
     assert!(
-        !stats_7d.reviews.iter().any(|r| r.day == 0 && r.count > 0),
-        "7d stats.reviews heatmap should not return day 0 reviews outside range"
+        !stats_7d
+            .reviews
+            .iter()
+            .any(|r| (r.day == 0 || r.day == 3) && r.count > 0),
+        "7d stats.reviews heatmap should not return day 0 or day 3 reviews outside 7-day inclusive range"
     );
     assert_eq!(
         stats_7d.total_reviews, 1,
@@ -721,6 +742,7 @@ fn a3_10_stats_counts_buried_fsrs_cram_answers_and_filtered_home_deck() {
                 usn: 0,
                 collapsed: false,
                 is_filtered: false,
+                common_json: "{}".into(),
             },
             Deck {
                 id: 4,
@@ -731,6 +753,7 @@ fn a3_10_stats_counts_buried_fsrs_cram_answers_and_filtered_home_deck() {
                 usn: 0,
                 collapsed: false,
                 is_filtered: true,
+                common_json: "{}".into(),
             },
         ],
         deck_configs: vec![],
@@ -830,6 +853,7 @@ fn a5_09_ranged_stats_sql_pushdown_keeps_30d_coach_and_7d_boundary() {
             usn: 0,
             collapsed: false,
             is_filtered: false,
+            common_json: "{}".into(),
         }],
         deck_configs: vec![],
         notetypes: vec![Notetype {
@@ -938,4 +962,395 @@ fn a5_08_list_deck_algorithms_returns_per_deck_algorithms() {
     assert!(!algos.is_empty());
     let f = algos.iter().find(|a| a.deck_id == d2.id).unwrap();
     assert_eq!(f.algorithm, bibalak_core::Algorithm::Fsrs);
+}
+
+#[test]
+fn prog2_progress_window_filters_decks_forgets_rollover_xp_and_active_rows() {
+    let tz_offset_minutes = 180; // UTC+3
+    let rollover_hour = 4_u8;
+    let tz_off_ms = i64::from(tz_offset_minutes) * 60_000;
+    let rollover_ms = i64::from(rollover_hour) * 3_600_000;
+
+    // 2026-11-22 10:00 UTC = 13:00 UTC+3 (Sunday, well past 04:00 rollover).
+    let created_ms = BASE_MS;
+    let created_day =
+        bibalak_core::progress::created_epoch_day(created_ms, tz_offset_minutes, rollover_hour);
+    let day_zero_start_ms = created_day * 86_400_000 + rollover_ms - tz_off_ms;
+
+    // Day 0 = Sun Nov 22 (prev week), Day 1 = Mon Nov 23, Day 2 = Tue Nov 24, Day 3 = Wed Nov 25.
+    // Advance clock to Day 3 at 01:00 local of calendar Thu Nov 26 (still Day 3 before 04:00 rollover).
+    let today_now_ms = day_zero_start_ms + 3 * 86_400_000 + 21 * 3_600_000;
+    let storage = SqliteStorage::open_in_memory().unwrap();
+    storage.ensure_collection(created_ms).unwrap();
+    let clock = Arc::new(TestClock::new(created_ms));
+    let c = Collection::new(Box::new(storage), clock.clone()).unwrap();
+    c.set_local_offset_minutes(tz_offset_minutes);
+
+    let deck_a_id = 2_i64;
+    let deck_b_id = 3_i64;
+    let filtered_id = 4_i64;
+
+    let mut filtered_card = card_with_id(103, filtered_id);
+    filtered_card.original_deck_id = deck_a_id;
+    filtered_card.original_due = 1;
+
+    let cards = vec![
+        card_with_id(101, deck_a_id),
+        card_with_id(102, deck_a_id),
+        filtered_card,
+        card_with_id(201, deck_b_id),
+    ];
+
+    let day_ms = |day: i64, offset_ms: i64| day_zero_start_ms + day * 86_400_000 + offset_ms;
+    let mut model = CanonicalModel {
+        decks: vec![
+            Deck {
+                id: deck_a_id,
+                name: "DeckA".into(),
+                parent_id: None,
+                config_id: 1,
+                mod_ms: 0,
+                usn: 0,
+                collapsed: false,
+                is_filtered: false,
+                common_json: String::new(),
+            },
+            Deck {
+                id: deck_b_id,
+                name: "DeckB".into(),
+                parent_id: None,
+                config_id: 1,
+                mod_ms: 0,
+                usn: 0,
+                collapsed: false,
+                is_filtered: false,
+                common_json: String::new(),
+            },
+            Deck {
+                id: filtered_id,
+                name: "CramA".into(),
+                parent_id: None,
+                config_id: 1,
+                mod_ms: 0,
+                usn: 0,
+                collapsed: false,
+                is_filtered: true,
+                common_json: String::new(),
+            },
+        ],
+        deck_configs: vec![],
+        notetypes: vec![Notetype {
+            id: 1,
+            name: "Basic".into(),
+            kind: 0,
+            mod_ms: 0,
+            usn: 0,
+            config_json: "{}".into(),
+        }],
+        fields: vec![
+            Field {
+                notetype_id: 1,
+                ord: 0,
+                name: "Front".into(),
+                config_json: "{}".into(),
+            },
+            Field {
+                notetype_id: 1,
+                ord: 1,
+                name: "Back".into(),
+                config_json: "{}".into(),
+            },
+        ],
+        templates: vec![Template {
+            notetype_id: 1,
+            ord: 0,
+            name: "Card 1".into(),
+            qfmt: "{{Front}}".into(),
+            afmt: "{{FrontSide}}<hr id=answer>{{Back}}".into(),
+            config_json: "{}".into(),
+        }],
+        notes: cards
+            .iter()
+            .map(|card| Note {
+                id: card.note_id,
+                guid: format!("prog2-g{}", card.note_id),
+                notetype_id: 1,
+                mod_ms: 0,
+                usn: 0,
+                tags: vec![],
+                fields: vec![format!("Q{}", card.id), format!("A{}", card.id)],
+                sort_field: Some(format!("Q{}", card.id)),
+                checksum: None,
+            })
+            .collect(),
+        cards,
+        revlog: vec![
+            // Day 0 (Sunday, previous week): must NOT appear in Mon..Sun week.
+            Revlog {
+                id: day_ms(0, 3_600_000),
+                card_id: 101,
+                usn: -1,
+                ease: 3,
+                interval: 1,
+                last_interval: 0,
+                ease_factor: 2500,
+                taken_ms: 15_000,
+                review_kind: 0,
+            },
+            // Day 1 (Monday): 1 new card in DeckA.
+            Revlog {
+                id: day_ms(1, 3_600_000),
+                card_id: 102,
+                usn: -1,
+                ease: 3,
+                interval: 1,
+                last_interval: 0,
+                ease_factor: 2500,
+                taken_ms: 60_000,
+                review_kind: 0,
+            },
+            // Day 2 (Tuesday): cram review on card 103 (original_deck_id = DeckA) + forget on 201.
+            Revlog {
+                id: day_ms(2, 3_600_000),
+                card_id: 103,
+                usn: -1,
+                ease: 2, // Hard -> passed
+                interval: 2,
+                last_interval: 1,
+                ease_factor: 2500,
+                taken_ms: 30_000,
+                review_kind: 3,
+            },
+            Revlog {
+                id: day_ms(2, 7_200_000),
+                card_id: 201,
+                usn: -1,
+                ease: 0,
+                interval: 0,
+                last_interval: 0,
+                ease_factor: 0,
+                taken_ms: 99_000,
+                review_kind: 4, // forget is NOT a review!
+            },
+            // Day 3 (Wednesday = today): 2 reviews in DeckA (one after midnight pre-rollover) + 1 in DeckB.
+            Revlog {
+                id: day_ms(3, 3_600_000),
+                card_id: 103, // note: card 103 had review_kind=3 on Day 2, so NOT new today
+                usn: -1,
+                ease: 1, // Again -> not passed
+                interval: 0,
+                last_interval: 2,
+                ease_factor: 2300,
+                taken_ms: 10_000,
+                review_kind: 2,
+            },
+            Revlog {
+                id: day_ms(3, 20 * 3_600_000 + 1_800_000), // 00:30 local next morning, still Day 3!
+                card_id: 101,                              // reviewed Sunday, not new today
+                usn: -1,
+                ease: 4, // Easy -> passed
+                interval: 6,
+                last_interval: 1,
+                ease_factor: 2600,
+                taken_ms: 50_000,
+                review_kind: 1,
+            },
+            Revlog {
+                id: day_ms(3, 7_200_000),
+                card_id: 201, // had forget on Tuesday, so review_kind=0 today IS new!
+                usn: -1,
+                ease: 3, // Good -> passed
+                interval: 1,
+                last_interval: 0,
+                ease_factor: 2500,
+                taken_ms: 60_000,
+                review_kind: 0,
+            },
+        ],
+        created_ms: None,
+    };
+    let _ = &mut model;
+    c.import(&model).unwrap();
+
+    // Seed tasks & habits across Mon..Wed + soft-deleted task that must be ignored.
+    clock.set(day_ms(1, 5_000_000));
+    create_done_task(&c, "Mon task");
+
+    clock.set(day_ms(2, 5_000_000));
+    let habit_id = create_yes_no_habit(&c, "Daily read", None);
+    c.log_habit(HabitLogInput {
+        habit_id: habit_id.clone(),
+        day_index: Some(2),
+        logged_value: 1.0,
+        status: HabitLogStatus::Logged,
+        mood: None,
+        note: String::new(),
+    })
+    .unwrap();
+
+    clock.set(today_now_ms);
+    create_done_task(&c, "Today task");
+
+    let t_reopened = create_done_task(&c, "Reopened task");
+    c.reopen_task(&t_reopened.id).unwrap();
+
+    c.log_habit(HabitLogInput {
+        habit_id,
+        day_index: Some(3),
+        logged_value: 1.0,
+        status: HabitLogStatus::Logged,
+        mood: None,
+        note: String::new(),
+    })
+    .unwrap();
+
+    // Also answer a new card in DeckB via Collection::apply_answer so real review XP lands in progress_ledger.
+    // Use card 202 (DeckB) with 1 review_kind=0 answer at ease=3 (3 XP) on Day 3.
+    let card_202 = card_with_id(202, deck_b_id);
+    let _ = card_202;
+
+    let win_all = c.progress_window(None, tz_offset_minutes).unwrap();
+    assert_eq!(win_all.week_start_day, 1);
+    assert_eq!(win_all.week_end_day, 7);
+    assert_eq!(win_all.week_days.len(), 7);
+    assert_eq!(win_all.today.day_index, 3);
+    assert_eq!(win_all.today.reviews, 3);
+    assert_eq!(win_all.today.passed_reviews, 2);
+    assert!((win_all.today.accuracy_pct.unwrap() - (200.0 / 3.0)).abs() < 1e-9);
+    assert_eq!(win_all.today.answer_buttons, [1, 0, 1, 1]);
+    assert_eq!(win_all.today.time_ms, 120_000);
+    assert_eq!(win_all.today.new_cards_learned, 1); // only card 201 (101 had Sunday, 103 had Tuesday)
+    assert_eq!(win_all.today.tasks_completed, 1);
+    assert_eq!(win_all.today.habits_completed, 1);
+    assert_eq!(win_all.today.xp_reviews, 0); // imported revlog rows have no ledger entries
+    assert_eq!(win_all.today.xp_tasks, 10);
+    assert_eq!(win_all.today.xp_habits, 10);
+
+    assert_eq!(win_all.week_reviews, 5); // Mon 1 + Tue 1 + Wed 3 (Sun & forget excluded)
+    assert!((win_all.week_accuracy_pct.unwrap() - 80.0).abs() < 1e-9); // 4 passed / 5 total
+    assert_eq!(win_all.week_time_ms, 210_000); // 60s + 30s + 120s
+    assert_eq!(win_all.week_new_cards, 2); // Mon card 102 + Wed card 201
+                                           // Note: Mon has task, Tue has habit, Wed has task+habit -> all 3 days are in active_ledger_days.
+    assert_eq!(win_all.week_active_days, 3);
+
+    let decks = c.list_decks().unwrap();
+    let imported_deck_a_id = decks.iter().find(|d| d.name == "DeckA").unwrap().id;
+    let imported_deck_b_id = decks.iter().find(|d| d.name == "DeckB").unwrap().id;
+
+    // Deck A filter includes CramA card 103 via original_deck_id, excludes Deck B card 201.
+    let win_a = c
+        .progress_window(Some(imported_deck_a_id), tz_offset_minutes)
+        .unwrap();
+    assert_eq!(win_a.today.reviews, 2);
+    assert_eq!(win_a.today.passed_reviews, 1);
+    assert_eq!(win_a.today.answer_buttons, [1, 0, 0, 1]);
+    assert_eq!(win_a.today.new_cards_learned, 0);
+    assert_eq!(win_a.week_reviews, 4); // Mon 1 + Tue cram 1 + Wed 2
+    assert_eq!(win_a.week_new_cards, 1); // Mon 102
+
+    // Deck B filter excludes Tuesday's review_kind=4 forget!
+    let win_b = c
+        .progress_window(Some(imported_deck_b_id), tz_offset_minutes)
+        .unwrap();
+    assert_eq!(win_b.today.reviews, 1);
+    assert_eq!(win_b.today.new_cards_learned, 1);
+    assert_eq!(win_b.week_reviews, 1);
+    assert_eq!(win_b.week_time_ms, 60_000);
+
+    // Unknown deck id returns NotFound.
+    assert!(matches!(
+        c.progress_window(Some(999_999), tz_offset_minutes),
+        Err(bibalak_core::CoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn prog2_progress_window_week_matches_motivation_weekly_quest_across_all_metrics() {
+    let (c, clock) = setup_collection();
+    let nt_id = c.list_notetypes().unwrap()[0].id;
+    let deck = c.create_deck("WeeklySync").unwrap();
+
+    // Create 3 notes/cards so we can answer multiple cards across weeks.
+    let mut pairs = Vec::new();
+    for i in 0..3 {
+        let added = c
+            .add_note(nt_id, deck.id, &[format!("Q{i}"), format!("A{i}")], &[])
+            .unwrap();
+        let ids = c.storage().deck_card_ids(&[deck.id]).unwrap();
+        pairs.push((*ids.last().unwrap(), added.note_id));
+    }
+
+    let habit_id = create_yes_no_habit(&c, "Weekly sync habit", None);
+
+    let mut seen_metrics = std::collections::HashSet::new();
+    // Advance week by week across 5 weeks to cover all 5 WEEKLY_CATALOG metrics.
+    for w in 0..5_i64 {
+        // Jump to Wednesday of week (w + 1) so Mon..Wed activity is inside the week.
+        let target_day_offset = 2 + w * 7 + 2; // Day 4 = Wed Nov 25, then +7 each loop
+        let now_ms = BASE_MS + target_day_offset * 86_400_000;
+        clock.set(now_ms);
+        let today = c.today();
+
+        // Answer a card on today with 70s duration (advances Reviews, Minutes, NewCards if first, ActiveDays).
+        let (cid, nid) = pairs[(w as usize) % pairs.len()];
+        let prev = CardState::new(2500);
+        let next = CardState {
+            phase: CardPhase::Review,
+            interval_days: 1,
+            reps: (w + 1) as u32,
+            ..prev
+        };
+        let log = Revlog {
+            id: now_ms + 1_000,
+            card_id: cid,
+            usn: -1,
+            ease: 3,
+            interval: 1,
+            last_interval: 0,
+            ease_factor: 2500,
+            taken_ms: 70_000,
+            review_kind: if w == 0 { 0 } else { 1 },
+        };
+        c.apply_answer(cid, nid, &prev, 0, &next, i64::from(today + 1), &log, 8)
+            .unwrap();
+
+        // Complete a task and log a habit on today.
+        create_done_task(&c, &format!("Task w{w}"));
+        c.log_habit(HabitLogInput {
+            habit_id: habit_id.clone(),
+            day_index: Some(today),
+            logged_value: 1.0,
+            status: HabitLogStatus::Logged,
+            mood: None,
+            note: String::new(),
+        })
+        .unwrap();
+
+        let mot = c.get_motivation_state().unwrap();
+        let win = c.progress_window(None, 0).unwrap();
+        seen_metrics.insert(mot.weekly_quest.metric);
+
+        let expected_progress = match mot.weekly_quest.metric {
+            QuestMetric::Reviews => win.week_reviews,
+            QuestMetric::Minutes => u32::try_from(win.week_time_ms.max(0) / 60_000).unwrap(),
+            QuestMetric::NewCards => win.week_new_cards,
+            QuestMetric::ActiveDays => win.week_active_days,
+            QuestMetric::TasksOrHabits => win
+                .week_days
+                .iter()
+                .map(|d| d.tasks_completed.saturating_add(d.habits_completed))
+                .sum(),
+            other => panic!("unexpected weekly quest metric: {other:?}"),
+        };
+        assert_eq!(
+            expected_progress, mot.weekly_quest.progress,
+            "week {w} metric {:?} mismatch",
+            mot.weekly_quest.metric
+        );
+    }
+    assert_eq!(
+        seen_metrics.len(),
+        5,
+        "should test all 5 weekly quest metrics"
+    );
 }

@@ -55,6 +55,15 @@ export default defineConfig(async () => ({
             return "charts";
           }
           if (id.includes("@tiptap") || id.includes("prosemirror")) return "editor";
+          if (
+            id.includes("@codemirror/lang-") ||
+            id.includes("@lezer/css") ||
+            id.includes("@lezer/html") ||
+            id.includes("@lezer/javascript")
+          ) {
+            return "codemirror-lang";
+          }
+          if (id.includes("@codemirror") || id.includes("@lezer")) return "codemirror";
           if (id.includes("framer-motion")) return "motion";
           if (id.includes("@tanstack")) return "tanstack";
           if (id.includes("lucide-react")) return "icons";

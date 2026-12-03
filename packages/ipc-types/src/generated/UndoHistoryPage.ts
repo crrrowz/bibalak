@@ -2,6 +2,6 @@
 import type { UndoHistoryEntry } from "./UndoHistoryEntry";
 
 /**
- * One page of newest-first in-memory undo history (F4).
+ * One page of newest-first undo history (F4).
  */
 export type UndoHistoryPage = { items: Array<UndoHistoryEntry>, total: number, page: number, page_size: number, };

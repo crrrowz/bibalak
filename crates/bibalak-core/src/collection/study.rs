@@ -474,6 +474,9 @@ impl Collection {
         if self.storage.card_queue(undone_id)?.is_some_and(|q| q < 0) {
             return Ok(false);
         }
+        if self.storage.is_card_snoozed(undone_id, now_ms)? {
+            return Ok(false);
+        }
         let subtree = self.study_subtree(deck_id)?;
         if !subtree.contains(&card.deck_id) {
             return Ok(false);
@@ -687,64 +690,81 @@ impl Collection {
         let is_leech = leech_threshold > 0
             && next.lapses > prev.lapses
             && next.lapses.is_multiple_of(leech_threshold);
-        let outcome = self.storage.apply_answer_atomic(
-            card_id,
-            note_id,
-            next,
-            due,
-            log,
-            reward.as_ref(),
-            is_leech,
-            &ctx,
-        )?;
-        let granted = outcome.reward_granted;
-        let buried_siblings = outcome.buried_siblings;
-        if !buried_siblings.is_empty() {
+        let outcome = self.run_undoable_tx(|| {
+            let prev_card_mod = self
+                .storage
+                .card_versions(&[card_id])?
+                .into_iter()
+                .next()
+                .map_or(0, |rv| rv.mod_ms);
+            let prev_siblings = self.storage.note_card_versions(&[note_id])?;
+            let prev_note_mod = self.storage.note_versions(&[note_id])?.into_iter().next();
+            let outcome = self.storage.apply_answer_atomic(
+                card_id,
+                note_id,
+                next,
+                due,
+                log,
+                reward.as_ref(),
+                is_leech,
+                &ctx,
+            )?;
+            let expected_card_mod = self
+                .storage
+                .card_versions(&[card_id])?
+                .into_iter()
+                .next()
+                .map_or(outcome.revlog_id, |rv| rv.mod_ms);
+            let expected_sibling_mods = self.storage.card_versions(&outcome.buried_siblings)?;
+            let prev_sibling_mods: Vec<_> = prev_siblings
+                .into_iter()
+                .filter(|rv| outcome.buried_siblings.contains(&rv.id))
+                .collect();
+            let expected_leech_note_mod = if outcome.added_leech_tag {
+                self.storage.note_versions(&[note_id])?.into_iter().next()
+            } else {
+                None
+            };
+            let prev_leech_note_mod = if outcome.added_leech_tag {
+                prev_note_mod
+            } else {
+                None
+            };
+            let day_start_ms = self.day_start_end_ms(today).0;
+            let day_end_ms = day_start_ms + crate::progress::MS_PER_DAY;
+            let payload = crate::undo::UndoPayload::AnswerCard {
+                card_id,
+                prev_state: *prev,
+                prev_due,
+                revlog_id: outcome.revlog_id,
+                buried_siblings: outcome.buried_siblings.clone(),
+                leech_note: outcome.added_leech_tag.then_some(note_id),
+                reward_source_key: outcome.reward_granted.then(|| source_key.clone()),
+                answer_day: today,
+                day_start_ms,
+                day_end_ms,
+                created_ms: self.created_ms,
+                tz_offset,
+                rollover,
+                expected_card_mod,
+                expected_sibling_mods,
+                expected_leech_note_mod,
+                prev_card_mod,
+                prev_sibling_mods,
+                prev_leech_note_mod,
+            };
+            Ok((
+                outcome,
+                Some((UndoAction::AnswerCard, Some(card_id), payload)),
+            ))
+        })?;
+        if !outcome.buried_siblings.is_empty() {
             self.mark_bury_day_initialized(now_ms);
         }
-        let added_leech_tag = outcome.added_leech_tag;
         if is_leech {
             self.events.emit(DomainEvent::NoteUpdated { note_id });
         }
-        let revlog_id = outcome.revlog_id;
-        let prev_state = *prev;
-        let leech_note = added_leech_tag.then_some(note_id);
-        let undo_reward_key = granted.then_some(source_key);
-        let answer_day = today;
-        let day_start_ms = self.day_start_end_ms(answer_day).0;
-        let day_end_ms = day_start_ms + crate::progress::MS_PER_DAY;
-        let created_ms = self.created_ms;
-        let created_day = crate::progress::created_epoch_day(created_ms, tz_offset, rollover);
         self.set_last_undone_card_id(None);
-        self.record_undo_for_card(UndoAction::AnswerCard, card_id, move |s, now| {
-            s.undo_answer(
-                card_id,
-                &prev_state,
-                prev_due,
-                revlog_id,
-                &buried_siblings,
-                leech_note,
-                undo_reward_key.as_deref(),
-                now,
-            )?;
-            s.revoke_streak_freeze_if_inactive(answer_day, tz_offset, rollover, created_ms, now)?;
-            let undo_today =
-                crate::progress::day_index_for_ms(now, tz_offset, rollover, created_day) as i32;
-            if crate::progress::is_habit_day_reward_eligible(answer_day, undo_today) {
-                let _ = super::productivity::sync_deck_linked_habits_on_storage(
-                    s,
-                    answer_day,
-                    undo_today,
-                    day_start_ms,
-                    day_end_ms,
-                    now,
-                    tz_offset,
-                    rollover,
-                    created_ms,
-                )?;
-            }
-            Ok(())
-        });
         let _ = self.sync_deck_linked_habits_for_day(today)?;
         let _ = self.reconcile_motivation(false)?;
         self.events.emit(DomainEvent::CardAnswered { card_id });
@@ -834,13 +854,61 @@ impl Collection {
         )
     }
 
-    fn record_cards_restore_undo(&self, action: UndoAction, prev: Vec<crate::model::Card>) {
-        if prev.len() == 1 {
-            let card_id = prev[0].id;
-            self.record_undo_for_card(action, card_id, move |s, now| s.restore_cards(&prev, now));
-        } else {
-            self.record_undo(action, move |s, now| s.restore_cards(&prev, now));
-        }
+    /// Read-only Progress Hub window (Today breakdown + current Mon–Sun ISO week).
+    pub fn progress_window(
+        &self,
+        deck_id: Option<i64>,
+        tz_offset_minutes: i32,
+    ) -> CoreResult<crate::progress::ProgressWindowDto> {
+        let deck_ids = match deck_id {
+            Some(root) => Some(self.study_subtree(root)?),
+            None => None,
+        };
+        self.storage.progress_window(
+            crate::progress::NIL_USER_ID,
+            deck_ids.as_deref(),
+            tz_offset_minutes,
+            self.rollover_hour.load(Ordering::Relaxed),
+            self.clock.now_ms(),
+            self.created_ms,
+        )
+    }
+
+    pub(crate) fn build_restore_cards_payload(
+        &self,
+        prev: Vec<crate::model::Card>,
+    ) -> CoreResult<crate::undo::UndoPayload> {
+        let ids: Vec<i64> = prev.iter().map(|c| c.id).collect();
+        let expected_mods = self.storage.card_versions(&ids)?;
+        Ok(crate::undo::UndoPayload::RestoreCards {
+            cards: prev,
+            expected_mods,
+        })
+    }
+
+    fn run_cards_restore_tx(
+        &self,
+        action: impl FnOnce(u32) -> UndoAction,
+        single_card_for_undo: bool,
+        op: impl FnMut() -> CoreResult<Vec<crate::model::Card>>,
+    ) -> CoreResult<Vec<crate::model::Card>> {
+        let mut op = op;
+        let mut action = Some(action);
+        self.run_undoable_tx(|| {
+            let prev = op()?;
+            if prev.is_empty() {
+                return Ok((prev, None));
+            }
+            let count = prev.len() as u32;
+            let card_id = if single_card_for_undo && prev.len() == 1 {
+                Some(prev[0].id)
+            } else {
+                None
+            };
+            let payload = self.build_restore_cards_payload(prev.clone())?;
+            let label = action.take().expect("undo action closure invoked once")(count);
+            Ok((prev, Some((label, card_id, payload))))
+        })
     }
 
     /// Suspend cards (sets `queue = -1`). Records one undo step and emits one event.
@@ -849,17 +917,21 @@ impl Collection {
             return Ok(());
         }
         let now_ms = self.clock.now_ms();
-        let prev = self.storage.cards_by_ids(card_ids)?;
-        self.storage.suspend_cards(card_ids, now_ms)?;
-        if !prev.is_empty() {
-            if self
+        let prev = self.run_cards_restore_tx(
+            |count| UndoAction::SuspendCards { count },
+            true,
+            || {
+                let prev = self.storage.cards_by_ids(card_ids)?;
+                self.storage.suspend_cards(card_ids, now_ms)?;
+                Ok(prev)
+            },
+        )?;
+        if !prev.is_empty()
+            && self
                 .last_undone_card_id()
                 .is_some_and(|id| card_ids.contains(&id))
-            {
-                self.set_last_undone_card_id(None);
-            }
-            let count = prev.len() as u32;
-            self.record_cards_restore_undo(UndoAction::SuspendCards { count }, prev);
+        {
+            self.set_last_undone_card_id(None);
         }
         self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         Ok(())
@@ -871,8 +943,15 @@ impl Collection {
             return Ok(());
         }
         let now_ms = self.clock.now_ms();
-        let prev = self.storage.cards_by_ids(card_ids)?;
-        self.storage.unsuspend_cards(card_ids, now_ms)?;
+        let prev = self.run_cards_restore_tx(
+            |count| UndoAction::UnsuspendCards { count },
+            true,
+            || {
+                let prev = self.storage.cards_by_ids(card_ids)?;
+                self.storage.unsuspend_cards(card_ids, now_ms)?;
+                Ok(prev)
+            },
+        )?;
         if !prev.is_empty() {
             if prev.len() == 1 {
                 self.set_last_undone_card_id(Some(prev[0].id));
@@ -882,45 +961,237 @@ impl Collection {
             {
                 self.set_last_undone_card_id(None);
             }
-            let count = prev.len() as u32;
-            self.record_cards_restore_undo(UndoAction::UnsuspendCards { count }, prev);
         }
         self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         Ok(())
     }
 
-    /// Manually bury cards (sets `queue = -2`). Records one undo step and emits one event.
-    pub fn bury_cards(&self, card_ids: &[i64]) -> CoreResult<()> {
-        if card_ids.is_empty() {
-            return Ok(());
-        }
+    /// Postpone cards with a chosen return time (F5, ADR-042):
+    /// - `Tomorrow`: real Anki manual bury (`queue = -3`) until tomorrow's rollover.
+    /// - `Minutes` / `Hours` / `UntilMs`: Bibalak-only `card_snooze` until `until_ms`.
+    /// - `Days(n)`: `set_due_date` (`today + n`) for review cards (`type = 2`) and
+    ///   `card_snooze` until `day_start_end_ms(today + n).0` for new/learning cards.
+    pub fn postpone_cards(
+        &self,
+        card_ids: &[i64],
+        target: crate::ipc::PostponeTarget,
+    ) -> CoreResult<crate::ipc::PostponeOutcome> {
+        use crate::ipc::{PostponeMode, PostponeOutcome, PostponeTarget, MAX_DUE_OFFSET_DAYS};
+
         let now_ms = self.clock.now_ms();
-        self.mark_bury_day_initialized(now_ms);
-        let prev = self.storage.cards_by_ids(card_ids)?;
-        self.storage.bury_cards(card_ids, now_ms)?;
-        if !prev.is_empty() {
+        let today = self.today();
+        let tomorrow_start_ms = self.day_start_end_ms(today.saturating_add(1)).0;
+
+        enum Resolved {
+            SnoozeUntil(i64),
+            Tomorrow(i64),
+            Days { days: u32, return_at_ms: i64 },
+        }
+
+        let resolved = match target {
+            PostponeTarget::Minutes { minutes } => {
+                if minutes == 0 {
+                    return Err(CoreError::Invalid("minutes must be at least 1".into()));
+                }
+                let delta = i64::from(minutes)
+                    .checked_mul(60_000)
+                    .ok_or_else(|| CoreError::Invalid("postpone duration overflow".into()))?;
+                let until_ms = now_ms
+                    .checked_add(delta)
+                    .ok_or_else(|| CoreError::Invalid("postpone timestamp overflow".into()))?;
+                Resolved::SnoozeUntil(until_ms)
+            }
+            PostponeTarget::Hours { hours } => {
+                if hours == 0 {
+                    return Err(CoreError::Invalid("hours must be at least 1".into()));
+                }
+                let delta = i64::from(hours)
+                    .checked_mul(3_600_000)
+                    .ok_or_else(|| CoreError::Invalid("postpone duration overflow".into()))?;
+                let until_ms = now_ms
+                    .checked_add(delta)
+                    .ok_or_else(|| CoreError::Invalid("postpone timestamp overflow".into()))?;
+                Resolved::SnoozeUntil(until_ms)
+            }
+            PostponeTarget::UntilMs { until_ms } => {
+                if until_ms <= now_ms {
+                    return Err(CoreError::Invalid(
+                        "postpone time must be in the future".into(),
+                    ));
+                }
+                Resolved::SnoozeUntil(until_ms)
+            }
+            PostponeTarget::Tomorrow => Resolved::Tomorrow(tomorrow_start_ms),
+            PostponeTarget::Days { days } => {
+                if days == 0 || days > MAX_DUE_OFFSET_DAYS {
+                    return Err(CoreError::Invalid(format!(
+                        "postpone days must be between 1 and {MAX_DUE_OFFSET_DAYS}"
+                    )));
+                }
+                let target_day = today
+                    .checked_add(days as i32)
+                    .ok_or_else(|| CoreError::Invalid("postpone day overflow".into()))?;
+                let return_at_ms = self.day_start_end_ms(target_day).0;
+                Resolved::Days { days, return_at_ms }
+            }
+        };
+
+        if card_ids.is_empty() {
+            let (mode, return_at_ms) = match resolved {
+                Resolved::SnoozeUntil(ms) => (PostponeMode::Snoozed, ms),
+                Resolved::Tomorrow(ms) => (PostponeMode::BuriedTomorrow, ms),
+                Resolved::Days { return_at_ms, .. } => (PostponeMode::Days, return_at_ms),
+            };
+            return Ok(PostponeOutcome {
+                count: 0,
+                mode,
+                return_at_ms,
+            });
+        }
+
+        let outcome = self.run_undoable_tx(|| {
+            let prev_cards = self.storage.cards_by_ids(card_ids)?;
+            if prev_cards.is_empty() {
+                let (mode, return_at_ms) = match resolved {
+                    Resolved::SnoozeUntil(ms) => (PostponeMode::Snoozed, ms),
+                    Resolved::Tomorrow(ms) => (PostponeMode::BuriedTomorrow, ms),
+                    Resolved::Days { return_at_ms, .. } => (PostponeMode::Days, return_at_ms),
+                };
+                return Ok((
+                    PostponeOutcome {
+                        count: 0,
+                        mode,
+                        return_at_ms,
+                    },
+                    None,
+                ));
+            }
+            let ids: Vec<i64> = prev_cards.iter().map(|c| c.id).collect();
+            let count = ids.len() as u32;
+            let prev_snoozes = self.storage.card_snoozes(&ids)?;
+
+            let (mode, return_at_ms, label) = match resolved {
+                Resolved::Tomorrow(ms) => {
+                    self.storage.bury_cards(&ids, now_ms)?;
+                    self.storage.clear_card_snoozes(&ids)?;
+                    (
+                        PostponeMode::BuriedTomorrow,
+                        ms,
+                        UndoAction::BuryCards { count },
+                    )
+                }
+                Resolved::SnoozeUntil(until_ms) => {
+                    self.storage.snooze_cards(&ids, until_ms)?;
+                    (
+                        PostponeMode::Snoozed,
+                        until_ms,
+                        UndoAction::PostponeCards { count },
+                    )
+                }
+                Resolved::Days { days, return_at_ms } => {
+                    let review_ids: Vec<i64> = prev_cards
+                        .iter()
+                        .filter(|c| c.ctype == 2)
+                        .map(|c| c.id)
+                        .collect();
+                    let non_review_ids: Vec<i64> = prev_cards
+                        .iter()
+                        .filter(|c| c.ctype != 2)
+                        .map(|c| c.id)
+                        .collect();
+                    if !review_ids.is_empty() {
+                        self.storage
+                            .set_due_date(&review_ids, days, days, today, now_ms)?;
+                        self.storage.clear_card_snoozes(&review_ids)?;
+                    }
+                    if !non_review_ids.is_empty() {
+                        self.storage.snooze_cards(&non_review_ids, return_at_ms)?;
+                    }
+                    (
+                        PostponeMode::Days,
+                        return_at_ms,
+                        UndoAction::PostponeCards { count },
+                    )
+                }
+            };
+
+            let expected_mods = self.storage.card_versions(&ids)?;
+            let expected_snoozes = self.storage.card_snoozes(&ids)?;
+            let card_id_for_undo = if count == 1 { Some(ids[0]) } else { None };
+            let payload = crate::undo::UndoPayload::PostponeCards {
+                prev_cards,
+                expected_mods,
+                prev_snoozes,
+                expected_snoozes,
+            };
+            Ok((
+                PostponeOutcome {
+                    count,
+                    mode,
+                    return_at_ms,
+                },
+                Some((label, card_id_for_undo, payload)),
+            ))
+        })?;
+
+        if outcome.count > 0 {
+            if outcome.mode == PostponeMode::BuriedTomorrow {
+                self.mark_bury_day_initialized(now_ms);
+            }
             if self
                 .last_undone_card_id()
                 .is_some_and(|id| card_ids.contains(&id))
             {
                 self.set_last_undone_card_id(None);
             }
-            let count = prev.len() as u32;
-            self.record_cards_restore_undo(UndoAction::BuryCards { count }, prev);
+            self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
+        }
+        Ok(outcome)
+    }
+
+    /// Manually bury cards. Records one undo step and emits one event.
+    pub fn bury_cards(&self, card_ids: &[i64]) -> CoreResult<()> {
+        if card_ids.is_empty() {
+            return Ok(());
+        }
+        let now_ms = self.clock.now_ms();
+        self.mark_bury_day_initialized(now_ms);
+        let prev = self.run_cards_restore_tx(
+            |count| UndoAction::BuryCards { count },
+            true,
+            || {
+                let prev = self.storage.cards_by_ids(card_ids)?;
+                self.storage.bury_cards(card_ids, now_ms)?;
+                Ok(prev)
+            },
+        )?;
+        if !prev.is_empty()
+            && self
+                .last_undone_card_id()
+                .is_some_and(|id| card_ids.contains(&id))
+        {
+            self.set_last_undone_card_id(None);
         }
         self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         Ok(())
     }
 
-    /// Restore buried cards (`queue IN (-2, -3)`) to their natural queue.
+    /// Restore buried cards to their natural queue.
     /// Records one undo step and emits one event.
     pub fn unbury_cards(&self, card_ids: &[i64]) -> CoreResult<()> {
         if card_ids.is_empty() {
             return Ok(());
         }
         let now_ms = self.clock.now_ms();
-        let prev = self.storage.cards_by_ids(card_ids)?;
-        self.storage.unbury_cards(card_ids, now_ms)?;
+        let prev = self.run_cards_restore_tx(
+            |count| UndoAction::UnburyCards { count },
+            true,
+            || {
+                let prev = self.storage.cards_by_ids(card_ids)?;
+                self.storage.unbury_cards(card_ids, now_ms)?;
+                Ok(prev)
+            },
+        )?;
         if !prev.is_empty() {
             if prev.len() == 1 {
                 self.set_last_undone_card_id(Some(prev[0].id));
@@ -930,8 +1201,6 @@ impl Collection {
             {
                 self.set_last_undone_card_id(None);
             }
-            let count = prev.len() as u32;
-            self.record_cards_restore_undo(UndoAction::UnburyCards { count }, prev);
         }
         self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         Ok(())
@@ -943,19 +1212,21 @@ impl Collection {
             return Ok(());
         }
         let now_ms = self.clock.now_ms();
-        let prev = self.storage.cards_by_ids(card_ids)?;
-        self.storage.set_card_flag(card_ids, flag, now_ms)?;
-        if !prev.is_empty() {
-            if self
+        let prev = self.run_cards_restore_tx(
+            |count| UndoAction::SetCardFlag { count },
+            false,
+            || {
+                let prev = self.storage.cards_by_ids(card_ids)?;
+                self.storage.set_card_flag(card_ids, flag, now_ms)?;
+                Ok(prev)
+            },
+        )?;
+        if !prev.is_empty()
+            && self
                 .last_undone_card_id()
                 .is_some_and(|id| card_ids.contains(&id))
-            {
-                self.set_last_undone_card_id(None);
-            }
-            let count = prev.len() as u32;
-            self.record_undo(UndoAction::SetCardFlag { count }, move |s, now| {
-                s.restore_cards(&prev, now)
-            });
+        {
+            self.set_last_undone_card_id(None);
         }
         self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         Ok(())
@@ -969,9 +1240,26 @@ impl Collection {
             return Ok(());
         }
         let now_ms = self.clock.now_ms();
-        let (prev, revlog_ids) =
-            self.storage
-                .forget_cards_with_revlog(card_ids, reset_counts, now_ms)?;
+        let prev = self.run_undoable_tx(|| {
+            let (prev, revlog_ids) =
+                self.storage
+                    .forget_cards_with_revlog(card_ids, reset_counts, now_ms)?;
+            if prev.is_empty() {
+                return Ok((prev, None));
+            }
+            let count = prev.len() as u32;
+            let ids: Vec<i64> = prev.iter().map(|c| c.id).collect();
+            let expected_mods = self.storage.card_versions(&ids)?;
+            let payload = crate::undo::UndoPayload::ForgetCards {
+                cards: prev.clone(),
+                revlog_ids,
+                expected_mods,
+            };
+            Ok((
+                prev,
+                Some((UndoAction::ForgetCards { count }, None, payload)),
+            ))
+        })?;
         if !prev.is_empty() {
             if self
                 .last_undone_card_id()
@@ -979,11 +1267,6 @@ impl Collection {
             {
                 self.set_last_undone_card_id(None);
             }
-            let count = prev.len() as u32;
-            self.record_undo(UndoAction::ForgetCards { count }, move |s, now| {
-                s.restore_cards(&prev, now)?;
-                s.delete_revlogs(&revlog_ids)
-            });
             self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         }
         Ok(())
@@ -1020,7 +1303,31 @@ impl Collection {
         };
         let now_ms = self.clock.now_ms();
         let today = self.today();
-        let snap = self.storage.reset_deck_progress(&deck_ids, today, now_ms)?;
+        let deck_name = deck.name;
+        let snap = self.run_undoable_tx(|| {
+            let snap = self.storage.reset_deck_progress(&deck_ids, today, now_ms)?;
+            let count = snap.cards.len() as u32;
+            if count == 0 && snap.day_limit_overrides.is_empty() {
+                return Ok((snap, None));
+            }
+            let ids: Vec<i64> = snap.cards.iter().map(|c| c.id).collect();
+            let expected_mods = self.storage.card_versions(&ids)?;
+            let payload = crate::undo::UndoPayload::ResetDeckProgress {
+                snapshot: snap.clone(),
+                expected_mods,
+            };
+            Ok((
+                snap,
+                Some((
+                    UndoAction::ResetDeckProgress {
+                        name: deck_name.clone(),
+                        count,
+                    },
+                    None,
+                    payload,
+                )),
+            ))
+        })?;
         let count = snap.cards.len() as u32;
         if let Some(undone_id) = self.last_undone_card_id() {
             if snap.cards.iter().any(|c| c.id == undone_id) {
@@ -1028,15 +1335,6 @@ impl Collection {
             }
         }
         let _ = self.reconcile_motivation(true)?;
-        if count > 0 || !snap.day_limit_overrides.is_empty() {
-            self.record_undo(
-                UndoAction::ResetDeckProgress {
-                    name: deck.name,
-                    count,
-                },
-                move |s, now| s.restore_deck_reset(&snap, now),
-            );
-        }
         self.events.emit(DomainEvent::DeckChanged { deck_id });
         self.events.emit(DomainEvent::SchemaChanged);
         self.events.emit(DomainEvent::GameChanged);
@@ -1053,9 +1351,14 @@ impl Collection {
         }
         let now_ms = self.clock.now_ms();
         let today = self.today();
-        let prev = self
-            .storage
-            .set_due_date(card_ids, min_days, max_days, today, now_ms)?;
+        let prev = self.run_cards_restore_tx(
+            |count| UndoAction::SetDueDate { count },
+            false,
+            || {
+                self.storage
+                    .set_due_date(card_ids, min_days, max_days, today, now_ms)
+            },
+        )?;
         if !prev.is_empty() {
             if self
                 .last_undone_card_id()
@@ -1063,10 +1366,6 @@ impl Collection {
             {
                 self.set_last_undone_card_id(None);
             }
-            let count = prev.len() as u32;
-            self.record_undo(UndoAction::SetDueDate { count }, move |s, now| {
-                s.restore_cards(&prev, now)
-            });
             self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         }
         Ok(())
@@ -1095,25 +1394,33 @@ impl Collection {
             return Ok(());
         }
         let now_ms = self.clock.now_ms();
-        let prev = self.storage.reposition_new_cards(
-            card_ids,
-            start,
-            step,
-            shuffle,
-            shift_existing,
-            now_ms,
-        )?;
         let id_set: HashSet<i64> = card_ids.iter().copied().collect();
-        let affected_count = prev.iter().filter(|c| id_set.contains(&c.id)).count() as u32;
-        if !prev.is_empty() {
-            self.record_undo(
-                UndoAction::RepositionCards {
-                    count: affected_count,
-                },
-                move |s, now| s.restore_cards(&prev, now),
-            );
-            self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
-        }
+        self.run_undoable_tx(|| {
+            let prev = self.storage.reposition_new_cards(
+                card_ids,
+                start,
+                step,
+                shuffle,
+                shift_existing,
+                now_ms,
+            )?;
+            if prev.is_empty() {
+                return Ok(((), None));
+            }
+            let affected_count = prev.iter().filter(|c| id_set.contains(&c.id)).count() as u32;
+            let payload = self.build_restore_cards_payload(prev)?;
+            Ok((
+                (),
+                Some((
+                    UndoAction::RepositionCards {
+                        count: affected_count,
+                    },
+                    None,
+                    payload,
+                )),
+            ))
+        })?;
+        self.events.emit(DomainEvent::DeckChanged { deck_id: 0 });
         Ok(())
     }
 }

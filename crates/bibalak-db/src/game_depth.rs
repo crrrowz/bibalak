@@ -18,7 +18,7 @@ use bibalak_core::progress::{
     build_top_deck_lookup, created_epoch_day, day_index_for_ms, level_from_xp,
     parse_ledger_source_key, ParsedSourceKey, MS_PER_DAY,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::game::{
     earned_totals, freeze_tokens_held, frozen_study_days, grant_unlocked_cosmetic_tx,
@@ -291,7 +291,7 @@ pub(crate) fn upsert_game_achievement_with_usn(
 
 // ── Internal Transaction Helpers ─────────────────────────────────────────────
 
-fn ensure_game_profile_tx(tx: &Transaction<'_>, user_id: &str, now_ms: i64) -> CoreResult<()> {
+fn ensure_game_profile_tx(tx: &Connection, user_id: &str, now_ms: i64) -> CoreResult<()> {
     let id = game_profile_id(user_id);
     tx.execute(
         "INSERT OR IGNORE INTO game_profile
@@ -304,7 +304,7 @@ fn ensure_game_profile_tx(tx: &Transaction<'_>, user_id: &str, now_ms: i64) -> C
 }
 
 fn insert_unlock_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     unlock_key: &str,
     reward_kind: &str,
@@ -324,7 +324,7 @@ fn insert_unlock_tx(
 }
 
 fn insert_pet_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     species_key: &str,
     variant_key: &str,
@@ -354,7 +354,7 @@ fn insert_pet_tx(
 }
 
 fn insert_achievement_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     achievement_key: &str,
     tier: u8,
@@ -438,7 +438,7 @@ fn has_at_least_mature_cards(conn: &Connection, threshold: u32) -> CoreResult<bo
 const STUDIED_TOP_DECKS_SYNC_KEY: &str = "game:studied_top_decks";
 const REVIEWS_COUNT_SYNC_KEY: &str = "game:reviews_count";
 
-pub(crate) fn invalidate_studied_top_decks_tx(tx: &Transaction<'_>) -> CoreResult<()> {
+pub(crate) fn invalidate_studied_top_decks_tx(tx: &Connection) -> CoreResult<()> {
     tx.execute(
         "DELETE FROM sync_state WHERE key IN (?1, ?2)",
         params![STUDIED_TOP_DECKS_SYNC_KEY, REVIEWS_COUNT_SYNC_KEY],
@@ -469,7 +469,7 @@ fn write_cached_reviews_count(conn: &Connection, count: u32) -> CoreResult<()> {
     Ok(())
 }
 
-fn increment_cached_reviews_count_tx(tx: &Transaction<'_>) -> CoreResult<()> {
+fn increment_cached_reviews_count_tx(tx: &Connection) -> CoreResult<()> {
     if let Some(prev) = read_cached_reviews_count(tx)? {
         write_cached_reviews_count(tx, prev.saturating_add(1))?;
     }
@@ -533,7 +533,7 @@ fn scan_studied_top_decks(conn: &Connection) -> CoreResult<HashSet<i64>> {
     Ok(studied_top)
 }
 
-fn save_studied_top_decks_tx(tx: &Transaction<'_>, studied: &HashSet<i64>) -> CoreResult<()> {
+fn save_studied_top_decks_tx(tx: &Connection, studied: &HashSet<i64>) -> CoreResult<()> {
     let mut ids: Vec<i64> = studied.iter().copied().collect();
     ids.sort_unstable();
     let json = serde_json::to_string(&ids).map_err(err)?;
@@ -549,7 +549,7 @@ fn save_studied_top_decks_tx(tx: &Transaction<'_>, studied: &HashSet<i64>) -> Co
 /// Evaluate `DepthMetric::DecksStudied` on a card answer by checking only the
 /// answered card's top-level deck against the cached set in `sync_state`.
 fn evaluate_decks_studied_on_answer_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     now_ms: i64,
     card_id: i64,
@@ -812,7 +812,7 @@ fn max_active_habit_streak(
 }
 
 fn apply_metric_thresholds_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     metric: DepthMetric,
     now_ms: i64,
@@ -877,7 +877,7 @@ fn apply_metric_thresholds_tx(
 }
 
 fn evaluate_pet_collection_achievements_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     now_ms: i64,
     achs: &mut HashSet<String>,
@@ -927,7 +927,7 @@ fn evaluate_pet_collection_achievements_tx(
 
 /// Credit `+points` to the currently active pet for `ledger_id`, unlocking mount at `50`.
 pub(crate) fn grant_pet_credit_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     ledger_id: &str,
     points: u32,
@@ -994,7 +994,7 @@ pub(crate) fn grant_pet_credit_tx(
 
 /// Soft-delete any active `game_pet_credits` rows matching `(user_id, ledger_id)` on undo/reopen.
 pub(crate) fn revoke_pet_credit_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     ledger_id: &str,
     now_ms: i64,
@@ -1010,7 +1010,7 @@ pub(crate) fn revoke_pet_credit_tx(
 }
 
 fn evaluate_streak_freeze_milestone_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     ctx: &GameEvalContext,
     new_ledger_id: &str,
 ) -> CoreResult<bool> {
@@ -1077,7 +1077,7 @@ fn earned_xp_cache_key(user_id: &str) -> String {
 }
 
 /// Invalidate the per-device cached `total_xp` for `user_id` after non-incremental ledger changes.
-pub(crate) fn invalidate_earned_xp_cache_tx(tx: &Transaction<'_>, user_id: &str) -> CoreResult<()> {
+pub(crate) fn invalidate_earned_xp_cache_tx(tx: &Connection, user_id: &str) -> CoreResult<()> {
     tx.execute(
         "DELETE FROM sync_state WHERE key = ?1",
         params![earned_xp_cache_key(user_id)],
@@ -1087,7 +1087,7 @@ pub(crate) fn invalidate_earned_xp_cache_tx(tx: &Transaction<'_>, user_id: &str)
 }
 
 /// Invalidate all per-device `total_xp` caches (e.g. after `SyncDelta` applies remote ledger rows).
-pub(crate) fn invalidate_all_earned_xp_caches_tx(tx: &Transaction<'_>) -> CoreResult<()> {
+pub(crate) fn invalidate_all_earned_xp_caches_tx(tx: &Connection) -> CoreResult<()> {
     tx.execute(
         "DELETE FROM sync_state WHERE key LIKE 'game:earned_xp:%'",
         [],
@@ -1097,7 +1097,7 @@ pub(crate) fn invalidate_all_earned_xp_caches_tx(tx: &Transaction<'_>) -> CoreRe
 }
 
 fn evaluate_level_if_needed_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     now_ms: i64,
     granted_xp: i64,
@@ -1144,7 +1144,7 @@ fn evaluate_level_if_needed_tx(
 
 /// Evaluate study-answer unlocks, freeze milestone, and pet credit inside `apply_answer`'s transaction.
 pub(crate) fn on_answer_committed_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     ctx: &GameEvalContext,
     ledger_id: Option<&str>,
     granted_xp: i64,
@@ -1261,7 +1261,7 @@ pub(crate) fn on_answer_committed_tx(
 
 /// Evaluate task-completion unlocks, freeze milestone, and pet credit inside `set_task_completion`'s transaction.
 pub(crate) fn on_task_committed_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     ctx: &GameEvalContext,
     ledger_id: Option<&str>,
     granted_xp: i64,
@@ -1356,7 +1356,7 @@ pub(crate) fn on_task_committed_tx(
 
 /// Evaluate habit-completion unlocks, freeze milestone, and pet credit inside `upsert_habit_log`'s transaction.
 pub(crate) fn on_habit_committed_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     ctx: &GameEvalContext,
     ledger_id: Option<&str>,
     granted_xp: i64,
@@ -1611,7 +1611,7 @@ fn load_full_depth_metrics(
 }
 
 fn run_unlock_backfill_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     now_ms: i64,
     tz_offset_minutes: i32,
@@ -1716,7 +1716,7 @@ fn run_unlock_backfill_tx(
 /// Reset `backfill_version` to 0 and re-run [`run_unlock_backfill_tx`] idempotently
 /// (e.g. after importing `.apkg` review history).
 pub(crate) fn rerun_unlock_backfill_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     now_ms: i64,
     tz_offset_minutes: i32,
@@ -1750,7 +1750,7 @@ pub fn run_unlock_backfill(
     rollover_hour: u8,
     created_ms: i64,
 ) -> CoreResult<BackfillOutcomeDto> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let outcome = run_unlock_backfill_tx(
         &tx,
         user_id,
@@ -1771,7 +1771,7 @@ pub fn load_game_depth_state(
     rollover_hour: u8,
     created_ms: i64,
 ) -> CoreResult<(GameDepthStateDto, bool)> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let outcome = run_unlock_backfill_tx(
         &tx,
         user_id,
@@ -1947,7 +1947,7 @@ pub fn choose_game_path(
     path_id: GamePathId,
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let (total_xp, _) = earned_totals(&tx, user_id)?;
     let level = level_from_xp(total_xp).level;
     if level < PATH_UNLOCK_LEVEL {
@@ -2000,7 +2000,7 @@ pub fn set_active_pet(
     mounted: bool,
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     match pet_id {
         Some(pid) => {
             let mount_unlocked: Option<Option<i64>> = tx
@@ -2063,7 +2063,7 @@ pub fn acknowledge_unlocks(
     if unlock_ids.is_empty() {
         return Ok(());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let mut u_stmt = tx
         .prepare(
             "UPDATE game_unlocks

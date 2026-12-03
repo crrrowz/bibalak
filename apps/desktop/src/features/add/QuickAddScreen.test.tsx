@@ -56,8 +56,24 @@ describe("QuickAddScreen (E10)", () => {
       last_notetype_id: 11,
     });
     vi.spyOn(ipc, "listNotetypes").mockResolvedValue([
-      { id: 10, name: "Basic", kind: 0n, field_names: ["Front", "Back"], note_count: 1 },
-      { id: 11, name: "Cloze", kind: 1n, field_names: ["Text", "Extra"], note_count: 1 },
+      {
+        id: 10,
+        name: "Basic",
+        kind: 0n,
+        field_names: ["Front", "Back"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
+      {
+        id: 11,
+        name: "Cloze",
+        kind: 1n,
+        field_names: ["Text", "Extra"],
+        note_count: 1,
+        deck_count: 1,
+        origin: "builtin",
+      },
     ]);
     vi.spyOn(ipc, "listDecks").mockResolvedValue([
       {
@@ -181,6 +197,8 @@ describe("QuickAddScreen (E10)", () => {
         kind: 0n,
         field_names: ["Word", "IPA", "Meaning"],
         note_count: 1,
+        deck_count: 1,
+        origin: "user",
       },
     ]);
     vi.spyOn(ipc, "getNotetype").mockResolvedValue({

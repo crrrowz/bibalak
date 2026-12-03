@@ -94,8 +94,8 @@ export function TranscriptScreen() {
 
   const breadcrumb = navigate
     ? {
-        label: t("nav.stats"),
-        onBack: () => navigate("/stats"),
+        label: t("nav.progress"),
+        onBack: () => navigate("/progress", { tab: "all" }),
       }
     : undefined;
 

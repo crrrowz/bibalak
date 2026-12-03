@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::CoreResult;
 use crate::ipc::{DueForecastDto, StatsDto};
 use crate::model::{Card, Revlog, StudyCard};
@@ -137,6 +139,21 @@ pub trait StudyStore: Send + Sync {
     /// Persist the day-rollover hour into the `collection.config` JSON blob.
     fn set_rollover_hour(&self, hour: u8, now_ms: i64) -> CoreResult<()>;
 
+    /// Configured global remote-image policy (`"ask"` or `"always_block"`),
+    /// read from the `collection.config` JSON blob.
+    fn get_remote_images_policy(&self) -> CoreResult<crate::ipc::RemoteImagesPolicy> {
+        Ok(crate::ipc::RemoteImagesPolicy::Ask)
+    }
+
+    /// Persist the global remote-image policy into the `collection.config` JSON blob.
+    fn set_remote_images_policy(
+        &self,
+        _policy: crate::ipc::RemoteImagesPolicy,
+        _now_ms: i64,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+
     /// Extra new-card allowance for `deck_id` on collection-day `day` (0 if none set).
     fn day_extra_new(&self, deck_id: i64, day: i32) -> CoreResult<u32>;
 
@@ -201,13 +218,13 @@ pub trait StudyStore: Send + Sync {
     /// Restore suspended cards (`queue = -1`) to their natural `queue = type`.
     fn unsuspend_cards(&self, card_ids: &[i64], now_ms: i64) -> CoreResult<()>;
 
-    /// Manually bury cards (`queue = -2`).
+    /// Manually bury cards (`queue = -3`).
     fn bury_cards(&self, card_ids: &[i64], now_ms: i64) -> CoreResult<()>;
 
     /// Restore buried cards (`queue IN (-2, -3)`) to their natural queue.
     fn unbury_cards(&self, card_ids: &[i64], now_ms: i64) -> CoreResult<()>;
 
-    /// Sibling bury: set `queue = -3` on all new/review cards from `note_id`
+    /// Sibling bury: set `queue = -2` on all new/review cards from `note_id`
     /// other than `answered_card_id` (called immediately after answering).
     /// Returns the card IDs that were newly buried.
     fn bury_siblings(
@@ -216,6 +233,21 @@ pub trait StudyStore: Send + Sync {
         answered_card_id: i64,
         now_ms: i64,
     ) -> CoreResult<Vec<i64>>;
+
+    /// Snooze cards in `card_snooze` until `until_ms` (ADR-042).
+    fn snooze_cards(&self, card_ids: &[i64], until_ms: i64) -> CoreResult<()>;
+
+    /// Remove any active snooze rows for `card_ids`.
+    fn clear_card_snoozes(&self, card_ids: &[i64]) -> CoreResult<()>;
+
+    /// Snapshot current `card_snooze` timestamps for `card_ids` in matching order.
+    fn card_snoozes(&self, card_ids: &[i64]) -> CoreResult<Vec<(i64, Option<i64>)>>;
+
+    /// Restore previously snapshotted `card_snooze` state (used by undo).
+    fn restore_card_snoozes(&self, snoozes: &[(i64, Option<i64>)]) -> CoreResult<()>;
+
+    /// True if `card_id` currently has an active snooze (`until_ms > now_ms`).
+    fn is_card_snoozed(&self, card_id: i64, now_ms: i64) -> CoreResult<bool>;
 
     /// Reverse an applied card answer: restore previous card state and due,
     /// delete the inserted revlog row, restore buried siblings, remove any
@@ -361,7 +393,7 @@ pub trait StudyStore: Send + Sync {
 }
 
 /// Complete before-state captured by [`StudyStore::reset_deck_progress`] for undo.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct DeckResetSnapshot {
     pub cards: Vec<Card>,
     pub revlogs: Vec<Revlog>,

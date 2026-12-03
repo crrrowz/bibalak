@@ -209,10 +209,18 @@ interface ActionMenuItemProps {
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
+  className?: string;
 }
 
 /** Single row inside an [`ActionMenu`]. */
-export function ActionMenuItem({ icon, label, onSelect, danger, disabled }: ActionMenuItemProps) {
+export function ActionMenuItem({
+  icon,
+  label,
+  onSelect,
+  danger,
+  disabled,
+  className,
+}: ActionMenuItemProps) {
   const ctx = useContext(ActionMenuContext);
   return (
     <button
@@ -222,6 +230,7 @@ export function ActionMenuItem({ icon, label, onSelect, danger, disabled }: Acti
       className={cn(
         "flex w-full items-center gap-2 px-3 py-2 text-start text-sm outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0",
         danger ? "text-destructive [&_svg]:text-destructive" : "[&_svg]:text-muted-foreground",
+        className,
       )}
       onClick={() => {
         ctx?.close();

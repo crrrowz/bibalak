@@ -35,7 +35,7 @@ function describeUnlock(
       kind: "achievement",
       title: isScholar ? t("scholar.achievements.title") : t("game.depth.toast.achievementTitle"),
       body,
-      link: "/character?tab=achievements",
+      link: "/progress?tab=all#achievements",
     };
   }
 
@@ -46,7 +46,7 @@ function describeUnlock(
       kind: "pet",
       title: t("game.depth.toast.unlockTitle"),
       body: t("game.depth.toast.petUnlocked", { name: t(speciesKey) }),
-      link: "/character?tab=stable",
+      link: "/progress?tab=stable",
       pet: {
         speciesKey: species || "owl",
         variantKey: variant || "classic",
@@ -59,7 +59,7 @@ function describeUnlock(
       kind: "unlock",
       title: t("game.depth.toast.unlockTitle"),
       body: t("game.depth.toast.pathUnlocked", { level: formatNumber(PATH_UNLOCK_LEVEL) }),
-      link: "/character?tab=paths",
+      link: "/progress?tab=wardrobe&sub=paths",
     };
   }
 
@@ -70,7 +70,7 @@ function describeUnlock(
     body: t("game.depth.toast.cosmeticUnlocked", {
       name: itemKey ? t(itemKey) : event.reward_ref,
     }),
-    link: "/character?tab=wardrobe",
+    link: "/progress?tab=wardrobe",
   };
 }
 
@@ -118,7 +118,7 @@ export function UnlockToastHost() {
       kind: "backfill",
       title,
       body: tn("game.depth.backfill.banner", count, { count: formatNumber(count) }),
-      link: "/character?tab=achievements",
+      link: "/progress?tab=all#achievements",
       dedupeKey: "backfill:applied",
       soundCue: null,
     });

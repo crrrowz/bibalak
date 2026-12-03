@@ -3,4 +3,12 @@
 /**
  * A deck as shown in the deck browser / sidebar tree, with due-card counts.
  */
-export type DeckSummary = { id: number, name: string, parent_id: number | null, new_count: number, learning_count: number, review_count: number, is_filtered: boolean, collapsed: boolean, };
+export type DeckSummary = { id: number, name: string, parent_id: number | null, new_count: number, learning_count: number, review_count: number, is_filtered: boolean, collapsed: boolean, 
+/**
+ * Deck's own `keepsakeRemoteImages` choice (`None` = not asked yet / inherit).
+ */
+remote_images?: boolean, 
+/**
+ * Effective choice after walking nearest ancestor with a value (`None` = not asked yet).
+ */
+effective_remote_images?: boolean, };

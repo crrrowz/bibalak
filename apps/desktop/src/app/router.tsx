@@ -3,6 +3,21 @@ import { lazy } from "react";
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
 import { AppShell } from "@/app/AppShell";
 import { RouteError } from "@/components/RouteError";
+import {
+  PROGRESS_HORIZONS,
+  PROGRESS_TABS,
+  STATS_RANGES,
+  characterTabToProgressRedirect,
+  parseDeckParam,
+  statsSearchToProgressSearch,
+  validateLegacyCharacterSearch,
+  validateLegacyDeckOnlySearch,
+  validateLegacyStatsSearch,
+  validateProgressSearch,
+  type ProgressHorizon,
+  type ProgressTab,
+} from "@/features/progress/progressSearch";
+import { useStyle } from "@/stores/style";
 
 const DeckBrowserScreen = lazy(() =>
   import("@/features/decks/DeckBrowserScreen").then((m) => ({ default: m.DeckBrowserScreen })),
@@ -17,8 +32,8 @@ const AddScreen = lazy(() =>
 const BrowseScreen = lazy(() =>
   import("@/features/browse/BrowseScreen").then((m) => ({ default: m.BrowseScreen })),
 );
-const StatsScreen = lazy(() =>
-  import("@/features/stats/StatsScreen").then((m) => ({ default: m.StatsScreen })),
+const ProgressScreen = lazy(() =>
+  import("@/features/progress/ProgressScreen").then((m) => ({ default: m.ProgressScreen })),
 );
 const SettingsScreen = lazy(() =>
   import("@/features/settings/SettingsScreen").then((m) => ({ default: m.SettingsScreen })),
@@ -41,20 +56,29 @@ const GenerateCardsScreen = lazy(() =>
 const QualityReviewRoute = lazy(() =>
   import("@/features/ai/QualityReviewScreen").then((m) => ({ default: m.QualityReviewRoute })),
 );
-const TranscriptScreen = lazy(() =>
-  import("@/features/ai/TranscriptScreen").then((m) => ({ default: m.TranscriptScreen })),
-);
-const CharacterScreen = lazy(() =>
-  import("@/features/character/CharacterScreen").then((m) => ({ default: m.CharacterScreen })),
+const DefaultCharacterGate = lazy(() =>
+  Promise.all([
+    import("@/components/ScreenHeader"),
+    import("@/features/character/CharacterContent"),
+    import("@/lib/i18n"),
+  ]).then(([{ ScreenHeader }, { CharacterContent }, { t }]) => ({
+    default: function DefaultCharacterGateComponent() {
+      return (
+        <div className="flex h-full flex-col">
+          <ScreenHeader
+            title={t("game.character.title")}
+            description={t("game.character.description")}
+          />
+          <div className="min-h-0 flex-1 overflow-auto">
+            <CharacterContent />
+          </div>
+        </div>
+      );
+    },
+  })),
 );
 const ShopScreen = lazy(() =>
   import("@/routes/ShopScreen").then((m) => ({ default: m.ShopScreen })),
-);
-const StreakScreen = lazy(() =>
-  import("@/features/motivation/StreakScreen").then((m) => ({ default: m.StreakScreen })),
-);
-const QuestsScreen = lazy(() =>
-  import("@/features/quests/QuestsScreen").then((m) => ({ default: m.QuestsScreen })),
 );
 const ActivityScreen = lazy(() =>
   import("@/features/activity/ActivityScreen").then((m) => ({ default: m.ActivityScreen })),
@@ -120,12 +144,12 @@ export interface StatsSearch {
 
 export interface BrowseSearch {
   q?: string;
-  from?: "stats";
+  from?: "stats" | "progress";
   backDeck?: number;
   backRange?: StatsSearch["range"];
+  backTab?: ProgressTab;
+  backHorizon?: ProgressHorizon;
 }
-
-const STATS_RANGES = ["7d", "1m", "3m", "1y", "all"] as const;
 
 const browseRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -134,25 +158,35 @@ const browseRoute = createRoute({
   errorComponent,
   validateSearch: (search: Record<string, unknown>): BrowseSearch => ({
     q: typeof search.q === "string" ? search.q : undefined,
-    from: search.from === "stats" ? "stats" : undefined,
-    backDeck: typeof search.backDeck === "number" ? search.backDeck : undefined,
+    from: search.from === "stats" || search.from === "progress" ? search.from : undefined,
+    backDeck: parseDeckParam(search.backDeck),
     backRange: STATS_RANGES.includes(search.backRange as never)
       ? (search.backRange as StatsSearch["range"])
       : undefined,
+    backTab: PROGRESS_TABS.includes(search.backTab as ProgressTab)
+      ? (search.backTab as ProgressTab)
+      : undefined,
+    backHorizon: PROGRESS_HORIZONS.includes(search.backHorizon as ProgressHorizon)
+      ? (search.backHorizon as ProgressHorizon)
+      : undefined,
   }),
+});
+
+const progressRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/progress",
+  component: ProgressScreen,
+  errorComponent,
+  validateSearch: validateProgressSearch,
 });
 
 const statsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/stats",
-  component: StatsScreen,
-  errorComponent,
-  validateSearch: (search: Record<string, unknown>): StatsSearch => ({
-    deck: typeof search.deck === "number" ? search.deck : undefined,
-    range: STATS_RANGES.includes(search.range as never)
-      ? (search.range as StatsSearch["range"])
-      : undefined,
-  }),
+  validateSearch: validateLegacyStatsSearch,
+  beforeLoad: ({ search }) => {
+    throw redirect({ to: "/progress", search: statsSearchToProgressSearch(search) });
+  },
 });
 export interface AddSearch {
   deckId?: number;
@@ -173,11 +207,20 @@ const settingsRoute = createRoute({
   component: SettingsScreen,
   errorComponent,
 });
+export interface NotetypesSearch {
+  id?: number;
+}
+
 const notetypesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/notetypes",
   component: NotetypeScreen,
   errorComponent,
+  validateSearch: (search: Record<string, unknown>): NotetypesSearch => {
+    const raw = search.id;
+    const parsed = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+    return Number.isInteger(parsed) && parsed > 0 ? { id: parsed } : {};
+  },
 });
 const mediaRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -230,8 +273,13 @@ const quickAddRoute = createRoute({
 const transcriptRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/transcript",
-  component: TranscriptScreen,
-  errorComponent,
+  beforeLoad: () => {
+    const style = useStyle.getState().style;
+    throw redirect({
+      to: "/progress",
+      search: { tab: style === "scholar" ? "transcript" : "all" },
+    });
+  },
 });
 const matrixRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -254,7 +302,18 @@ const calendarRoute = createRoute({
 const characterRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/character",
-  component: CharacterScreen,
+  validateSearch: validateLegacyCharacterSearch,
+  beforeLoad: ({ search }) => {
+    const style = useStyle.getState().style;
+    if (style === "default") return;
+    const target = characterTabToProgressRedirect(search.tab, style);
+    throw redirect({
+      to: "/progress",
+      search: target.search,
+      ...(target.hash ? { hash: target.hash } : {}),
+    });
+  },
+  component: DefaultCharacterGate,
   errorComponent,
 });
 const shopRoute = createRoute({
@@ -266,14 +325,30 @@ const shopRoute = createRoute({
 const streakRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/streak",
-  component: StreakScreen,
-  errorComponent,
+  validateSearch: validateLegacyDeckOnlySearch,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: "/progress",
+      search: {
+        tab: "month",
+        ...(search.deck !== undefined ? { deck: search.deck } : {}),
+      },
+    });
+  },
 });
 const questsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/quests",
-  component: QuestsScreen,
-  errorComponent,
+  validateSearch: validateLegacyDeckOnlySearch,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: "/progress",
+      search: {
+        tab: "today",
+        ...(search.deck !== undefined ? { deck: search.deck } : {}),
+      },
+    });
+  },
 });
 const activityRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -289,6 +364,7 @@ const routeTree = rootRoute.addChildren([
   browseRoute,
   addRoute,
   quickAddRoute,
+  progressRoute,
   statsRoute,
   transcriptRoute,
   matrixRoute,

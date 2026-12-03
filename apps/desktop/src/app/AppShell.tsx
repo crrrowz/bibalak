@@ -29,8 +29,6 @@ import {
   ShoppingBag,
   Sparkles,
   Sun,
-  Target,
-  User,
   Volume1,
   Volume2,
   VolumeX,
@@ -149,7 +147,7 @@ const nav: {
   { to: "/add", label: "nav.add", icon: PlusCircle, exact: false },
   { to: "/notetypes", label: "nav.notetypes", icon: BookType, exact: false },
   { to: "/media", label: "nav.media", icon: ImageIcon, exact: false },
-  { to: "/stats", label: "nav.stats", icon: BarChart3, exact: false },
+  { to: "/progress", label: "nav.progress", icon: BarChart3, exact: false },
   { to: "/assistant", label: "nav.assistant", icon: Sparkles, exact: false },
   { to: "/activity", label: "nav.activity", icon: History, exact: false },
 ];
@@ -253,22 +251,10 @@ function SidebarContent({
   const settingsActive = !!matchRoute({ to: "/settings", fuzzy: true });
   const style = useStyle((s) => s.style);
   const pluginSnapshot = useSyncExternalStore(pluginHost.subscribe, pluginHost.getSnapshot);
-  const questsLabel = t(
-    style === "game"
-      ? "motivation.quests.title.game"
-      : style === "scholar"
-        ? "motivation.quests.title.scholar"
-        : "motivation.quests.title.default",
-  );
   const styleNav =
     style === "game"
-      ? [
-          { to: "/character", label: "nav.character" as const, icon: User, exact: false },
-          { to: "/shop", label: "nav.shop" as const, icon: ShoppingBag, exact: false },
-        ]
-      : style === "scholar"
-        ? [{ to: "/character", label: "nav.character" as const, icon: User, exact: false }]
-        : [];
+      ? [{ to: "/shop", label: "nav.shop" as const, icon: ShoppingBag, exact: false }]
+      : [];
 
   return (
     <>
@@ -312,7 +298,6 @@ function SidebarContent({
             alsoMatch={alsoMatch}
           />
         ))}
-        <NavLink to="/quests" label={questsLabel} icon={Target} exact={false} compact={compact} />
         <div role="group" aria-label={t("nav.plan")} className="pt-3">
           {!compact && (
             <p className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">

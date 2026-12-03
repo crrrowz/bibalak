@@ -195,6 +195,16 @@ export function useCoreEvents() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.motivationState });
         void queryClient.invalidateQueries({ queryKey: queryKeys.streakCalendarAll });
       }
+      if (
+        payload === "card-answered" ||
+        payload === "productivity-changed" ||
+        payload === "game-changed" ||
+        payload === "deck-changed" ||
+        payload === "notes-changed" ||
+        payload === "schema-changed"
+      ) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.progressWindowAll });
+      }
     });
   }, [queryClient]);
 }

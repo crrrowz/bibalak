@@ -799,11 +799,11 @@ pub fn note_media_ref_counts_matching(
 
 /// Delete notes (and their cards + revlogs) by note id list, writing graves
 /// inside a single transaction so partial failures roll back cleanly.
-pub fn delete_notes(conn: &Connection, note_ids: &[i64], now_ms: i64) -> CoreResult<()> {
+pub fn delete_notes(conn: &mut Connection, note_ids: &[i64], now_ms: i64) -> CoreResult<()> {
     if note_ids.is_empty() {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let json = serde_json::to_string(note_ids).map_err(err)?;
     // Revlog rows for all cards of these notes.
     tx.execute(
@@ -820,6 +820,12 @@ pub fn delete_notes(conn: &Connection, note_ids: &[i64], now_ms: i64) -> CoreRes
     tx.execute(
         "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) SELECT id, 0, ?2 FROM cards WHERE note_id IN (SELECT value FROM json_each(?1))",
         params![json, now_ms],
+    )
+    .map_err(err)?;
+    // Snoozes for all cards of these notes.
+    tx.execute(
+        "DELETE FROM card_snooze WHERE card_id IN (SELECT id FROM cards WHERE note_id IN (SELECT value FROM json_each(?1)))",
+        [&json],
     )
     .map_err(err)?;
     // Cards.
@@ -935,7 +941,7 @@ pub fn bulk_add_note_tags_batch(
     for t in tags {
         clean_tags.push(crate::tags::validate_tag(t)?.to_string());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     for &id in note_ids {
         for clean in &clean_tags {
             cards::add_note_tag(&tx, id, clean, now_ms)?;
@@ -971,7 +977,7 @@ pub fn bulk_remove_note_tags_batch(
     for t in tags {
         clean_tags.push(crate::tags::validate_tag(t)?.to_string());
     }
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     for &id in note_ids {
         for clean in &clean_tags {
             remove_note_tag(&tx, id, clean, now_ms)?;

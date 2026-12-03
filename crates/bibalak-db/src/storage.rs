@@ -6,8 +6,10 @@
 //! behind a `&self` trait object.
 
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex};
+use std::thread::ThreadId;
 
 use bibalak_core::deck_name::{deck_ancestors, is_same_or_below, DECK_SEPARATOR};
 use bibalak_core::error::{CoreError, CoreResult};
@@ -21,9 +23,11 @@ use bibalak_core::model::{
 };
 use bibalak_core::ports::{
     BrowseStore, DeckResetSnapshot, DeckStore, GameStore, MaintenanceStore, NoteStore,
-    NotetypeStore, ProductivityStore, ProgressStore, RemovedDeck, StudyStore, SyncStore,
+    NotetypeStore, PersistedUndoRow, ProductivityStore, ProgressStore, RemovedDeck, StudyStore,
+    SyncStore, UndoStore,
 };
 use bibalak_core::scheduling::{CardState, SchedConfig};
+use bibalak_core::undo::{NoteTagSnapshot, RemovedNotes, RowVersion, UndoPayload};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::schema::grave_kind;
@@ -32,7 +36,8 @@ use crate::{
     productivity, search, stats, study, tags,
 };
 
-const DECK_COLUMNS: &str = r#"id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered"#;
+const DECK_COLUMNS: &str =
+    r#"id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered, common"#;
 const CARD_COLUMNS: &str = r#"id, note_id, deck_id, ord, "mod", usn, type, queue, due, interval,
     ease_factor, reps, lapses, remaining, original_due, original_deck_id, flags,
     fsrs_stability, fsrs_difficulty, fsrs_last_review, data"#;
@@ -55,6 +60,9 @@ fn map_deck(row: &Row<'_>) -> rusqlite::Result<Deck> {
         usn: row.get(5)?,
         collapsed: row.get::<_, i64>(6)? != 0,
         is_filtered: row.get::<_, i64>(7)? != 0,
+        common_json: row
+            .get::<_, Option<String>>(8)?
+            .unwrap_or_else(|| "{}".into()),
     })
 }
 
@@ -100,8 +108,53 @@ fn map_note(row: &Row<'_>) -> rusqlite::Result<Note> {
     })
 }
 
+struct ConnState {
+    conn: Option<Connection>,
+    tx_owner: Option<ThreadId>,
+    tx_depth: usize,
+}
+
 pub struct SqliteStorage {
-    conn: Mutex<Connection>,
+    state: Mutex<ConnState>,
+    cv: Condvar,
+}
+
+pub(crate) struct ConnGuard<'a> {
+    storage: &'a SqliteStorage,
+    conn: Option<Connection>,
+}
+
+impl Deref for ConnGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        self.conn
+            .as_ref()
+            .expect("connection present while guarded")
+    }
+}
+
+impl DerefMut for ConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn
+            .as_mut()
+            .expect("connection present while guarded")
+    }
+}
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let mut st = self.storage.state.lock().unwrap_or_else(|e| {
+                static LOGGED_POISON: std::sync::Once = std::sync::Once::new();
+                LOGGED_POISON.call_once(|| {
+                    eprintln!("keepsake: storage mutex poisoned; recovering inner connection");
+                });
+                e.into_inner()
+            });
+            st.conn = Some(conn);
+            self.storage.cv.notify_all();
+        }
+    }
 }
 
 impl SqliteStorage {
@@ -141,20 +194,31 @@ impl SqliteStorage {
         // moving them to queue 1 and converting day-number due to start-of-day ms.
         cards::repair_queue_3(&conn).map_err(storage_err)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            state: Mutex::new(ConnState {
+                conn: Some(conn),
+                tx_owner: None,
+                tx_depth: 0,
+            }),
+            cv: Condvar::new(),
         })
     }
 
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
-        match self.conn.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                static LOGGED_POISON: std::sync::Once = std::sync::Once::new();
-                LOGGED_POISON.call_once(|| {
-                    eprintln!("keepsake: storage mutex poisoned; recovering inner connection");
-                });
-                poisoned.into_inner()
-            }
+    pub(crate) fn lock(&self) -> ConnGuard<'_> {
+        let me = std::thread::current().id();
+        let mut st = self.state.lock().unwrap_or_else(|e| {
+            static LOGGED_POISON: std::sync::Once = std::sync::Once::new();
+            LOGGED_POISON.call_once(|| {
+                eprintln!("keepsake: storage mutex poisoned; recovering inner connection");
+            });
+            e.into_inner()
+        });
+        while st.conn.is_none() || (st.tx_owner.is_some() && st.tx_owner != Some(me)) {
+            st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        let conn = st.conn.take().expect("connection checked Some");
+        ConnGuard {
+            storage: self,
+            conn: Some(conn),
         }
     }
 }
@@ -250,10 +314,378 @@ fn deck_subtree(
     rows.collect::<rusqlite::Result<_>>().map_err(storage_err)
 }
 
+pub(crate) fn revoke_streak_freeze_if_inactive_tx(
+    conn: &Connection,
+    day: i32,
+    tz_offset_minutes: i32,
+    rollover_hour: u8,
+    created_ms: i64,
+    now_ms: i64,
+) -> CoreResult<()> {
+    let has_active = game::has_active_ledger_row_on_day(
+        conn,
+        bibalak_core::progress::NIL_USER_ID,
+        day,
+        tz_offset_minutes,
+        rollover_hour,
+        created_ms,
+        None,
+    )?;
+    if !has_active {
+        let key = format!("freeze_earn:streak:{day}");
+        conn.execute(
+            "UPDATE freeze_token_ledger
+             SET deleted_at = ?1, updated_at = ?1, usn = -1
+             WHERE user_id = ?2 AND source_key = ?3 AND deleted_at IS NULL",
+            params![now_ms, bibalak_core::progress::NIL_USER_ID, key],
+        )
+        .map_err(storage_err)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn deck_exists_tx(conn: &Connection, deck_id: i64) -> CoreResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM decks WHERE id = ?1)",
+        [deck_id],
+        |r| r.get(0),
+    )
+    .map_err(storage_err)
+}
+
+pub(crate) fn remove_empty_decks_tx(conn: &Connection, ids: &[i64], now_ms: i64) -> CoreResult<()> {
+    for &id in ids.iter().rev() {
+        if !deck_exists_tx(conn, id)? {
+            continue;
+        }
+        let has_children_or_cards: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM decks WHERE parent_id = ?1)
+                     OR EXISTS(SELECT 1 FROM cards WHERE deck_id = ?1 OR original_deck_id = ?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(storage_err)?;
+        if !has_children_or_cards {
+            let _ = remove_deck_tx(conn, id, now_ms)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn rename_deck_tx(tx: &Connection, id: i64, name: &str, now_ms: i64) -> CoreResult<()> {
+    let old: String = tx
+        .query_row("SELECT name FROM decks WHERE id = ?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(storage_err)?
+        .ok_or_else(|| CoreError::NotFound(format!("deck {id}")))?;
+    if old == name {
+        return Ok(());
+    }
+    if is_same_or_below(name, &old) {
+        return Err(CoreError::Invalid(
+            "a deck cannot be moved into its own subdeck".into(),
+        ));
+    }
+
+    let mut renamed: HashMap<i64, (String, String)> = HashMap::new();
+    renamed.insert(id, (old, name.to_string()));
+    let mut updates = vec![(id, name.to_string())];
+    for (child, parent, child_name) in deck_subtree(tx, id, false)? {
+        let Some((parent_old, parent_new)) = parent.and_then(|p| renamed.get(&p)).cloned() else {
+            continue;
+        };
+        let leaf = child_name
+            .strip_prefix(parent_old.as_str())
+            .and_then(|rest| rest.strip_prefix(DECK_SEPARATOR))
+            .filter(|rest| !rest.is_empty())
+            .or_else(|| child_name.rsplit(DECK_SEPARATOR).next())
+            .unwrap_or(child_name.as_str())
+            .to_string();
+        let new_name = format!("{parent_new}{DECK_SEPARATOR}{leaf}");
+        renamed.insert(child, (child_name, new_name.clone()));
+        updates.push((child, new_name));
+    }
+    for (_, new_name) in &updates {
+        if let Some(other) = deck_id_by_name(tx, new_name)? {
+            if !renamed.contains_key(&other) {
+                return Err(CoreError::Invalid(format!(
+                    "a deck named \"{new_name}\" already exists"
+                )));
+            }
+        }
+    }
+
+    let parent_id = ensure_deck_parents(tx, name, now_ms)?;
+    tx.execute(
+        r#"UPDATE decks SET name = ?1, parent_id = ?2, "mod" = ?3, usn = -1 WHERE id = ?4"#,
+        params![name, parent_id, now_ms, id],
+    )
+    .map_err(storage_err)?;
+    for (child, new_name) in updates.iter().skip(1) {
+        tx.execute(
+            r#"UPDATE decks SET name = ?1, "mod" = ?2, usn = -1 WHERE id = ?3"#,
+            params![new_name, now_ms, child],
+        )
+        .map_err(storage_err)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_deck_tx(tx: &Connection, id: i64, now_ms: i64) -> CoreResult<RemovedDeck> {
+    let ids: Vec<i64> = deck_subtree(tx, id, true)?
+        .into_iter()
+        .map(|(deck_id, _, _)| deck_id)
+        .collect();
+    if ids.is_empty() {
+        return Err(CoreError::NotFound(format!("deck {id}")));
+    }
+    let ids_json = format!(
+        "[{}]",
+        ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+    );
+
+    let decks: Vec<Deck> = {
+        let mut by_id: HashMap<i64, Deck> = {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT {DECK_COLUMNS} FROM decks WHERE id IN (SELECT value FROM json_each(?1))"
+                ))
+                .map_err(storage_err)?;
+            let rows = stmt.query_map([&ids_json], map_deck).map_err(storage_err)?;
+            rows.map(|r| r.map(|d| (d.id, d)))
+                .collect::<rusqlite::Result<_>>()
+                .map_err(storage_err)?
+        };
+        ids.iter().filter_map(|i| by_id.remove(i)).collect()
+    };
+
+    let deck_configs: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, common, filtered FROM decks
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(storage_err)?;
+        let rows = stmt
+            .query_map([&ids_json], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(storage_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage_err)?
+    };
+    let day_limit_overrides: Vec<(i64, i32, u32)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT deck_id, day, extra_new FROM day_limit_overrides
+                 WHERE deck_id IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(storage_err)?;
+        let rows = stmt
+            .query_map([&ids_json], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(storage_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage_err)?
+    };
+
+    let cards: Vec<Card> = {
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT {CARD_COLUMNS} FROM cards c
+                 WHERE c.deck_id IN (SELECT value FROM json_each(?1))
+                    OR c.original_deck_id IN (SELECT value FROM json_each(?1))"
+            ))
+            .map_err(storage_err)?;
+        let rows = stmt.query_map([&ids_json], map_card).map_err(storage_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage_err)?
+    };
+
+    let mut revlogs: Vec<bibalak_core::model::Revlog> = Vec::new();
+    {
+        let mut rev_stmt = tx
+            .prepare(
+                "SELECT id, card_id, usn, ease, interval, last_interval, ease_factor, taken_ms, review_kind
+                 FROM revlog WHERE card_id = ?1 ORDER BY id",
+            )
+            .map_err(storage_err)?;
+        for card in &cards {
+            let rows = rev_stmt
+                .query_map([card.id], |r| {
+                    Ok(bibalak_core::model::Revlog {
+                        id: r.get(0)?,
+                        card_id: r.get(1)?,
+                        usn: r.get(2)?,
+                        ease: r.get(3)?,
+                        interval: r.get(4)?,
+                        last_interval: r.get(5)?,
+                        ease_factor: r.get(6)?,
+                        taken_ms: r.get(7)?,
+                        review_kind: r.get(8)?,
+                    })
+                })
+                .map_err(storage_err)?;
+            for rl in rows {
+                revlogs.push(rl.map_err(storage_err)?);
+            }
+        }
+    }
+
+    for card in &cards {
+        tx.execute(
+            "INSERT OR REPLACE INTO graves (oid, type, usn) VALUES (?1, ?2, -1)",
+            params![card.id, grave_kind::CARD],
+        )
+        .map_err(storage_err)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) VALUES (?1, ?2, ?3)",
+            params![card.id, grave_kind::CARD, now_ms],
+        )
+        .map_err(storage_err)?;
+        tx.execute("DELETE FROM revlog WHERE card_id = ?1", [card.id])
+            .map_err(storage_err)?;
+    }
+    tx.execute(
+        "DELETE FROM card_snooze
+         WHERE card_id IN (
+             SELECT id FROM cards
+             WHERE deck_id IN (SELECT value FROM json_each(?1))
+                OR original_deck_id IN (SELECT value FROM json_each(?1))
+         )",
+        [&ids_json],
+    )
+    .map_err(storage_err)?;
+    tx.execute(
+        "DELETE FROM cards
+         WHERE deck_id IN (SELECT value FROM json_each(?1))
+            OR original_deck_id IN (SELECT value FROM json_each(?1))",
+        [&ids_json],
+    )
+    .map_err(storage_err)?;
+    for deck in decks.iter().rev() {
+        tx.execute(
+            "INSERT OR REPLACE INTO graves (oid, type, usn) VALUES (?1, ?2, -1)",
+            params![deck.id, grave_kind::DECK],
+        )
+        .map_err(storage_err)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) VALUES (?1, ?2, ?3)",
+            params![deck.id, grave_kind::DECK, now_ms],
+        )
+        .map_err(storage_err)?;
+        tx.execute("DELETE FROM decks WHERE id = ?1", [deck.id])
+            .map_err(storage_err)?;
+    }
+
+    let mut orphan_note_ids: Vec<i64> = cards.iter().map(|c| c.note_id).collect();
+    orphan_note_ids.sort_unstable();
+    orphan_note_ids.dedup();
+    let mut notes: Vec<Note> = Vec::new();
+    for note_id in orphan_note_ids {
+        let remaining: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM cards WHERE note_id = ?1",
+                [note_id],
+                |r| r.get(0),
+            )
+            .map_err(storage_err)?;
+        if remaining > 0 {
+            continue;
+        }
+        let note = tx
+            .query_row(
+                &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1"),
+                [note_id],
+                map_note,
+            )
+            .optional()
+            .map_err(storage_err)?;
+        if let Some(note) = note {
+            tx.execute(
+                "INSERT OR REPLACE INTO graves (oid, type, usn) VALUES (?1, ?2, -1)",
+                params![note_id, grave_kind::NOTE],
+            )
+            .map_err(storage_err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) VALUES (?1, ?2, ?3)",
+                params![note_id, grave_kind::NOTE, now_ms],
+            )
+            .map_err(storage_err)?;
+            tx.execute("DELETE FROM notes WHERE id = ?1", [note_id])
+                .map_err(storage_err)?;
+            notes.push(note);
+        }
+    }
+
+    crate::game_depth::invalidate_all_earned_xp_caches_tx(tx)?;
+    crate::game_depth::invalidate_studied_top_decks_tx(tx)?;
+    Ok(RemovedDeck {
+        decks,
+        cards,
+        notes,
+        revlogs,
+        day_limit_overrides,
+        deck_configs,
+    })
+}
+
+pub(crate) fn restore_deck_tx(
+    tx: &Connection,
+    removed: &RemovedDeck,
+    now_ms: i64,
+) -> CoreResult<()> {
+    let config_map: HashMap<i64, (&str, Option<&str>)> = removed
+        .deck_configs
+        .iter()
+        .map(|(id, c, f)| (*id, (c.as_str(), f.as_deref())))
+        .collect();
+    for deck in &removed.decks {
+        let (common, filtered) = config_map.get(&deck.id).copied().unwrap_or(("{}", None));
+        tx.execute(
+            r#"INSERT INTO decks (id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered, common, filtered)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
+            params![
+                deck.id,
+                deck.name,
+                deck.parent_id,
+                deck.config_id,
+                now_ms,
+                -1,
+                deck.collapsed as i64,
+                deck.is_filtered as i64,
+                common,
+                filtered,
+            ],
+        )
+        .map_err(storage_err)?;
+        tx.execute(
+            "DELETE FROM graves WHERE oid = ?1 AND type = ?2",
+            params![deck.id, grave_kind::DECK],
+        )
+        .map_err(storage_err)?;
+        tx.execute(
+            "DELETE FROM grave_times WHERE oid = ?1 AND type = ?2",
+            params![deck.id, grave_kind::DECK],
+        )
+        .map_err(storage_err)?;
+    }
+    for &(deck_id, day, extra_new) in &removed.day_limit_overrides {
+        tx.execute(
+            "INSERT OR REPLACE INTO day_limit_overrides (deck_id, day, extra_new) VALUES (?1, ?2, ?3)",
+            params![deck_id, day, extra_new],
+        )
+        .map_err(storage_err)?;
+    }
+    crate::undo_journal::restore_notes_cards_revlogs_tx(
+        tx,
+        &removed.notes,
+        &removed.cards,
+        &removed.revlogs,
+        now_ms,
+    )?;
+    Ok(())
+}
+
 impl DeckStore for SqliteStorage {
     fn create_deck(&self, name: &str, now_ms: i64) -> CoreResult<Deck> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let parent_id = ensure_deck_parents(&tx, name, now_ms)?;
         let id = insert_deck_row(&tx, name, parent_id, now_ms)?;
         tx.commit().map_err(storage_err)?;
@@ -299,419 +731,38 @@ impl DeckStore for SqliteStorage {
 
     fn rename_deck(&self, id: i64, name: &str, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
-        let old: String = tx
-            .query_row("SELECT name FROM decks WHERE id = ?1", [id], |r| r.get(0))
-            .optional()
-            .map_err(storage_err)?
-            .ok_or_else(|| CoreError::NotFound(format!("deck {id}")))?;
-        if old == name {
-            return Ok(());
-        }
-        if is_same_or_below(name, &old) {
-            return Err(CoreError::Invalid(
-                "a deck cannot be moved into its own subdeck".into(),
-            ));
-        }
-
-        // New name for every deck in the subtree (found by parent_id),
-        // parent-first: parent's new name + the child's own last part.
-        let mut renamed: HashMap<i64, (String, String)> = HashMap::new();
-        renamed.insert(id, (old, name.to_string()));
-        let mut updates = vec![(id, name.to_string())];
-        for (child, parent, child_name) in deck_subtree(&tx, id, false)? {
-            let Some((parent_old, parent_new)) = parent.and_then(|p| renamed.get(&p)).cloned()
-            else {
-                continue;
-            };
-            let leaf = child_name
-                .strip_prefix(parent_old.as_str())
-                .and_then(|rest| rest.strip_prefix(DECK_SEPARATOR))
-                .filter(|rest| !rest.is_empty())
-                .or_else(|| child_name.rsplit(DECK_SEPARATOR).next())
-                .unwrap_or(child_name.as_str())
-                .to_string();
-            let new_name = format!("{parent_new}{DECK_SEPARATOR}{leaf}");
-            renamed.insert(child, (child_name, new_name.clone()));
-            updates.push((child, new_name));
-        }
-        for (_, new_name) in &updates {
-            if let Some(other) = deck_id_by_name(&tx, new_name)? {
-                if !renamed.contains_key(&other) {
-                    return Err(CoreError::Invalid(format!(
-                        "a deck named \"{new_name}\" already exists"
-                    )));
-                }
-            }
-        }
-
-        let parent_id = ensure_deck_parents(&tx, name, now_ms)?;
-        tx.execute(
-            r#"UPDATE decks SET name = ?1, parent_id = ?2, "mod" = ?3, usn = -1 WHERE id = ?4"#,
-            params![name, parent_id, now_ms, id],
-        )
-        .map_err(storage_err)?;
-        for (child, new_name) in updates.iter().skip(1) {
-            tx.execute(
-                r#"UPDATE decks SET name = ?1, "mod" = ?2, usn = -1 WHERE id = ?3"#,
-                params![new_name, now_ms, child],
-            )
-            .map_err(storage_err)?;
-        }
+        let tx = conn.savepoint().map_err(storage_err)?;
+        rename_deck_tx(&tx, id, name, now_ms)?;
         tx.commit().map_err(storage_err)
     }
 
     fn remove_deck(&self, id: i64, now_ms: i64) -> CoreResult<RemovedDeck> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
-
-        // Resolve the subtree by parent_id (never by name pattern: LIKE is
-        // case-insensitive and treats `_`/`%` in names as wildcards).
-        let ids: Vec<i64> = deck_subtree(&tx, id, true)?
-            .into_iter()
-            .map(|(deck_id, _, _)| deck_id)
-            .collect();
-        if ids.is_empty() {
-            return Err(CoreError::NotFound(format!("deck {id}")));
-        }
-        let ids_json = format!(
-            "[{}]",
-            ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
-        );
-
-        // Parent-first order so the subtree can be restored (and re-linked) safely.
-        let decks: Vec<Deck> = {
-            let mut by_id: HashMap<i64, Deck> = {
-                let mut stmt = tx
-                    .prepare(&format!(
-                        "SELECT {DECK_COLUMNS} FROM decks WHERE id IN (SELECT value FROM json_each(?1))"
-                    ))
-                    .map_err(storage_err)?;
-                let rows = stmt.query_map([&ids_json], map_deck).map_err(storage_err)?;
-                rows.map(|r| r.map(|d| (d.id, d)))
-                    .collect::<rusqlite::Result<_>>()
-                    .map_err(storage_err)?
-            };
-            ids.iter().filter_map(|i| by_id.remove(i)).collect()
-        };
-
-        // Capture per-deck common/filtered JSON and day_limit_overrides before deletion.
-        let deck_configs: Vec<(i64, String, Option<String>)> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id, common, filtered FROM decks
-                     WHERE id IN (SELECT value FROM json_each(?1))",
-                )
-                .map_err(storage_err)?;
-            let rows = stmt
-                .query_map([&ids_json], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(storage_err)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(storage_err)?
-        };
-        let day_limit_overrides: Vec<(i64, i32, u32)> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT deck_id, day, extra_new FROM day_limit_overrides
-                     WHERE deck_id IN (SELECT value FROM json_each(?1))",
-                )
-                .map_err(storage_err)?;
-            let rows = stmt
-                .query_map([&ids_json], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(storage_err)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(storage_err)?
-        };
-
-        // All cards held by those decks (or borrowed from them into a filtered
-        // deck), captured for undo.
-        let cards: Vec<Card> = {
-            let mut stmt = tx
-                .prepare(&format!(
-                    "SELECT {CARD_COLUMNS} FROM cards c
-                     WHERE c.deck_id IN (SELECT value FROM json_each(?1))
-                        OR c.original_deck_id IN (SELECT value FROM json_each(?1))"
-                ))
-                .map_err(storage_err)?;
-            let rows = stmt.query_map([&ids_json], map_card).map_err(storage_err)?;
-            rows.collect::<rusqlite::Result<_>>().map_err(storage_err)?
-        };
-
-        let mut revlogs: Vec<bibalak_core::model::Revlog> = Vec::new();
-        {
-            let mut rev_stmt = tx
-                .prepare(
-                    "SELECT id, card_id, usn, ease, interval, last_interval, ease_factor, taken_ms, review_kind
-                     FROM revlog WHERE card_id = ?1 ORDER BY id",
-                )
-                .map_err(storage_err)?;
-            for card in &cards {
-                let rows = rev_stmt
-                    .query_map([card.id], |r| {
-                        Ok(bibalak_core::model::Revlog {
-                            id: r.get(0)?,
-                            card_id: r.get(1)?,
-                            usn: r.get(2)?,
-                            ease: r.get(3)?,
-                            interval: r.get(4)?,
-                            last_interval: r.get(5)?,
-                            ease_factor: r.get(6)?,
-                            taken_ms: r.get(7)?,
-                            review_kind: r.get(8)?,
-                        })
-                    })
-                    .map_err(storage_err)?;
-                for rl in rows {
-                    revlogs.push(rl.map_err(storage_err)?);
-                }
-            }
-        }
-
-        // Tombstone cards + decks (sync change-log), then delete bottom-up:
-        // revlog → cards → decks (children before parents to honour parent_id).
-        for card in &cards {
-            tx.execute(
-                "INSERT OR REPLACE INTO graves (oid, type, usn) VALUES (?1, ?2, -1)",
-                params![card.id, grave_kind::CARD],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) VALUES (?1, ?2, ?3)",
-                params![card.id, grave_kind::CARD, now_ms],
-            )
-            .map_err(storage_err)?;
-            tx.execute("DELETE FROM revlog WHERE card_id = ?1", [card.id])
-                .map_err(storage_err)?;
-        }
-        tx.execute(
-            "DELETE FROM cards
-             WHERE deck_id IN (SELECT value FROM json_each(?1))
-                OR original_deck_id IN (SELECT value FROM json_each(?1))",
-            [&ids_json],
-        )
-        .map_err(storage_err)?;
-        for deck in decks.iter().rev() {
-            tx.execute(
-                "INSERT OR REPLACE INTO graves (oid, type, usn) VALUES (?1, ?2, -1)",
-                params![deck.id, grave_kind::DECK],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) VALUES (?1, ?2, ?3)",
-                params![deck.id, grave_kind::DECK, now_ms],
-            )
-            .map_err(storage_err)?;
-            tx.execute("DELETE FROM decks WHERE id = ?1", [deck.id])
-                .map_err(storage_err)?;
-        }
-
-        // Cards are gone; delete notes they left orphaned (no card anywhere).
-        let mut orphan_note_ids: Vec<i64> = cards.iter().map(|c| c.note_id).collect();
-        orphan_note_ids.sort_unstable();
-        orphan_note_ids.dedup();
-        let mut notes: Vec<Note> = Vec::new();
-        for note_id in orphan_note_ids {
-            let remaining: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE note_id = ?1",
-                    [note_id],
-                    |r| r.get(0),
-                )
-                .map_err(storage_err)?;
-            if remaining > 0 {
-                continue; // still has cards in another deck — keep it.
-            }
-            let note = tx
-                .query_row(
-                    &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1"),
-                    [note_id],
-                    map_note,
-                )
-                .optional()
-                .map_err(storage_err)?;
-            if let Some(note) = note {
-                tx.execute(
-                    "INSERT OR REPLACE INTO graves (oid, type, usn) VALUES (?1, ?2, -1)",
-                    params![note_id, grave_kind::NOTE],
-                )
-                .map_err(storage_err)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO grave_times (oid, type, deleted_ms) VALUES (?1, ?2, ?3)",
-                    params![note_id, grave_kind::NOTE, now_ms],
-                )
-                .map_err(storage_err)?;
-                tx.execute("DELETE FROM notes WHERE id = ?1", [note_id])
-                    .map_err(storage_err)?;
-                notes.push(note);
-            }
-        }
-
-        crate::game_depth::invalidate_all_earned_xp_caches_tx(&tx)?;
-        crate::game_depth::invalidate_studied_top_decks_tx(&tx)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
+        let removed = remove_deck_tx(&tx, id, now_ms)?;
         tx.commit().map_err(storage_err)?;
-        Ok(RemovedDeck {
-            decks,
-            cards,
-            notes,
-            revlogs,
-            day_limit_overrides,
-            deck_configs,
-        })
+        Ok(removed)
     }
 
     fn restore_deck(&self, removed: &RemovedDeck, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
-        let config_map: HashMap<i64, (&str, Option<&str>)> = removed
-            .deck_configs
-            .iter()
-            .map(|(id, c, f)| (*id, (c.as_str(), f.as_deref())))
-            .collect();
-        // Decks first (parent-first, as captured), then their cards.
-        for deck in &removed.decks {
-            let (common, filtered) = config_map.get(&deck.id).copied().unwrap_or(("{}", None));
-            tx.execute(
-                r#"INSERT INTO decks (id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered, common, filtered)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
-                params![
-                    deck.id,
-                    deck.name,
-                    deck.parent_id,
-                    deck.config_id,
-                    now_ms,
-                    -1,
-                    deck.collapsed as i64,
-                    deck.is_filtered as i64,
-                    common,
-                    filtered,
-                ],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "DELETE FROM graves WHERE oid = ?1 AND type = ?2",
-                params![deck.id, grave_kind::DECK],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "DELETE FROM grave_times WHERE oid = ?1 AND type = ?2",
-                params![deck.id, grave_kind::DECK],
-            )
-            .map_err(storage_err)?;
-        }
-        for &(deck_id, day, extra_new) in &removed.day_limit_overrides {
-            tx.execute(
-                "INSERT OR REPLACE INTO day_limit_overrides (deck_id, day, extra_new) VALUES (?1, ?2, ?3)",
-                params![deck_id, day, extra_new],
-            )
-            .map_err(storage_err)?;
-        }
-        // Notes before cards (cards reference notes).
-        for note in &removed.notes {
-            let tags = if note.tags.is_empty() {
-                String::new()
-            } else {
-                format!(" {} ", note.tags.join(" "))
-            };
-            let fields = note.fields.join(&FIELD_SEP.to_string());
-            let fields_norm = crate::search::fields_norm_value(&fields, note.sort_field.as_deref());
-            tx.execute(
-                r#"INSERT INTO notes (id, guid, notetype_id, "mod", usn, tags, fields, sort_field, checksum, fields_norm)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"#,
-                params![
-                    note.id,
-                    note.guid,
-                    note.notetype_id,
-                    now_ms,
-                    -1,
-                    tags,
-                    fields,
-                    note.sort_field,
-                    note.checksum,
-                    fields_norm,
-                ],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "DELETE FROM graves WHERE oid = ?1 AND type = ?2",
-                params![note.id, grave_kind::NOTE],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "DELETE FROM grave_times WHERE oid = ?1 AND type = ?2",
-                params![note.id, grave_kind::NOTE],
-            )
-            .map_err(storage_err)?;
-        }
-        for card in &removed.cards {
-            tx.execute(
-                r#"INSERT INTO cards
-                   (id, note_id, deck_id, ord, "mod", usn, type, queue, due, interval, ease_factor,
-                    reps, lapses, remaining, original_due, original_deck_id, flags,
-                    fsrs_stability, fsrs_difficulty, fsrs_last_review, data)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                    ?17, ?18, ?19, ?20, ?21)"#,
-                params![
-                    card.id,
-                    card.note_id,
-                    card.deck_id,
-                    card.ord,
-                    now_ms,
-                    -1,
-                    card.ctype,
-                    card.queue,
-                    card.due,
-                    card.interval,
-                    card.ease_factor,
-                    card.reps,
-                    card.lapses,
-                    card.remaining,
-                    card.original_due,
-                    card.original_deck_id,
-                    card.flags,
-                    card.fsrs_stability,
-                    card.fsrs_difficulty,
-                    card.fsrs_last_review,
-                    card.data,
-                ],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "DELETE FROM graves WHERE oid = ?1 AND type = ?2",
-                params![card.id, grave_kind::CARD],
-            )
-            .map_err(storage_err)?;
-            tx.execute(
-                "DELETE FROM grave_times WHERE oid = ?1 AND type = ?2",
-                params![card.id, grave_kind::CARD],
-            )
-            .map_err(storage_err)?;
-        }
-        for rl in &removed.revlogs {
-            tx.execute(
-                "INSERT OR IGNORE INTO revlog
-                 (id, card_id, usn, ease, interval, last_interval, ease_factor, taken_ms, review_kind)
-                 VALUES (?1, ?2, -1, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    rl.id,
-                    rl.card_id,
-                    rl.ease,
-                    rl.interval,
-                    rl.last_interval,
-                    rl.ease_factor,
-                    rl.taken_ms,
-                    rl.review_kind,
-                ],
-            )
-            .map_err(storage_err)?;
-        }
+        let tx = conn.savepoint().map_err(storage_err)?;
+        restore_deck_tx(&tx, removed, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
     }
 
     fn insert_deck(&self, deck: &Deck, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
+        let common = if deck.common_json.is_empty() {
+            "{}"
+        } else {
+            deck.common_json.as_str()
+        };
         tx.execute(
-            r#"INSERT INTO decks (id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+            r#"INSERT INTO decks (id, name, parent_id, config_id, "mod", usn, collapsed, is_filtered, common)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
             params![
                 deck.id,
                 deck.name,
@@ -721,6 +772,7 @@ impl DeckStore for SqliteStorage {
                 -1,
                 deck.collapsed as i64,
                 deck.is_filtered as i64,
+                common,
             ],
         )
         .map_err(storage_err)?;
@@ -745,6 +797,20 @@ impl DeckStore for SqliteStorage {
             .execute(
                 "UPDATE decks SET collapsed = ?1 WHERE id = ?2",
                 rusqlite::params![collapsed as i64, deck_id],
+            )
+            .map_err(storage_err)?;
+        if changed == 0 {
+            return Err(CoreError::NotFound(format!("deck {deck_id}")));
+        }
+        Ok(())
+    }
+
+    fn set_deck_common(&self, deck_id: i64, common_json: &str, now_ms: i64) -> CoreResult<()> {
+        let conn = self.lock();
+        let changed = conn
+            .execute(
+                r#"UPDATE decks SET common = ?1, "mod" = ?2, usn = -1 WHERE id = ?3"#,
+                rusqlite::params![common_json, now_ms, deck_id],
             )
             .map_err(storage_err)?;
         if changed == 0 {
@@ -787,7 +853,7 @@ impl NoteStore for SqliteStorage {
         on_progress: &mut dyn FnMut(u32, u32),
     ) -> CoreResult<ImportSummary> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let summary = import::import(&tx, model, tz_offset_minutes, now_ms, on_progress)?;
         crate::game_depth::invalidate_studied_top_decks_tx(&tx)?;
         if summary.revlog_added > 0 {
@@ -829,7 +895,7 @@ impl NoteStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         browse::update_note(&tx, note_id, fields, tags, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -860,7 +926,7 @@ impl NoteStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<(i64, u32)> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let result = browse::add_note_with_cards(&tx, notetype_id, deck_id, fields, tags, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(result)
@@ -874,7 +940,7 @@ impl NoteStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<(Vec<i64>, u32)> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let result = browse::add_notes_batch(&tx, notetype_id, deck_id, notes, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(result)
@@ -913,7 +979,7 @@ impl NoteStore for SqliteStorage {
     }
 
     fn delete_notes(&self, note_ids: &[i64], now_ms: i64) -> CoreResult<()> {
-        search::delete_notes(&self.lock(), note_ids, now_ms)
+        search::delete_notes(&mut self.lock(), note_ids, now_ms)
     }
 
     fn move_cards_to_deck(&self, card_ids: &[i64], deck_id: i64, now_ms: i64) -> CoreResult<()> {
@@ -962,7 +1028,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn create_notetype(&self, name: &str, kind: i64, now_ms: i64) -> CoreResult<i64> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let id = notetype::create_notetype(&tx, name, kind, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(id)
@@ -970,7 +1036,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn delete_notetype(&self, notetype_id: i64, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::delete_notetype(&tx, notetype_id, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -978,6 +1044,10 @@ impl NotetypeStore for SqliteStorage {
 
     fn note_count_for_notetype(&self, notetype_id: i64) -> CoreResult<u32> {
         notetype::note_count_for_notetype(&self.lock(), notetype_id)
+    }
+
+    fn deck_counts_by_notetype(&self) -> CoreResult<std::collections::HashMap<i64, u32>> {
+        notetype::deck_counts_by_notetype(&self.lock())
     }
 
     fn rename_notetype(&self, notetype_id: i64, name: &str, now_ms: i64) -> CoreResult<()> {
@@ -1006,7 +1076,7 @@ impl NotetypeStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::save_notetype_preset(&tx, notetype_id, preset, compiled, confirm_remove, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1014,7 +1084,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn add_field(&self, notetype_id: i64, name: &str, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::add_field(&tx, notetype_id, name, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1026,7 +1096,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn remove_field(&self, notetype_id: i64, ord: i64, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::remove_field(&tx, notetype_id, ord, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1034,7 +1104,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn rename_field(&self, notetype_id: i64, ord: i64, name: &str, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::rename_field(&tx, notetype_id, ord, name, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1042,7 +1112,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn reorder_fields(&self, notetype_id: i64, new_order: &[i64], now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::reorder_fields(&tx, notetype_id, new_order, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1056,7 +1126,7 @@ impl NotetypeStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::save_field_options(&tx, notetype_id, ord, options, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1064,7 +1134,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn set_sort_field(&self, notetype_id: i64, ord: i64, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::set_sort_field(&tx, notetype_id, ord, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1072,7 +1142,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn duplicate_notetype(&self, notetype_id: i64, new_name: &str, now_ms: i64) -> CoreResult<i64> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let id = notetype::duplicate_notetype(&tx, notetype_id, new_name, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(id)
@@ -1087,7 +1157,7 @@ impl NotetypeStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::add_template(&tx, notetype_id, name, qfmt, afmt, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1099,7 +1169,7 @@ impl NotetypeStore for SqliteStorage {
 
     fn remove_template(&self, notetype_id: i64, ord: i64, now_ms: i64) -> CoreResult<()> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         notetype::remove_template(&tx, notetype_id, ord, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(())
@@ -1286,6 +1356,18 @@ impl StudyStore for SqliteStorage {
         study::set_rollover_hour(&self.lock(), hour, now_ms)
     }
 
+    fn get_remote_images_policy(&self) -> CoreResult<bibalak_core::ipc::RemoteImagesPolicy> {
+        study::get_remote_images_policy(&self.lock())
+    }
+
+    fn set_remote_images_policy(
+        &self,
+        policy: bibalak_core::ipc::RemoteImagesPolicy,
+        now_ms: i64,
+    ) -> CoreResult<()> {
+        study::set_remote_images_policy(&self.lock(), policy, now_ms)
+    }
+
     fn study_card(&self, card_id: i64) -> CoreResult<Option<StudyCard>> {
         study::study_card(&self.lock(), card_id)
     }
@@ -1299,7 +1381,7 @@ impl StudyStore for SqliteStorage {
         reward: Option<&bibalak_core::progress::RewardGrant>,
     ) -> CoreResult<bool> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let granted = study::apply_answer(&tx, card_id, next, due, log, reward)?;
         if granted {
             if let Some(r) = reward {
@@ -1378,6 +1460,26 @@ impl StudyStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<Vec<i64>> {
         cards::bury_siblings(&self.lock(), note_id, answered_card_id, now_ms)
+    }
+
+    fn snooze_cards(&self, card_ids: &[i64], until_ms: i64) -> CoreResult<()> {
+        cards::snooze_cards(&mut self.lock(), card_ids, until_ms)
+    }
+
+    fn clear_card_snoozes(&self, card_ids: &[i64]) -> CoreResult<()> {
+        cards::clear_card_snoozes(&self.lock(), card_ids)
+    }
+
+    fn card_snoozes(&self, card_ids: &[i64]) -> CoreResult<Vec<(i64, Option<i64>)>> {
+        cards::card_snoozes(&self.lock(), card_ids)
+    }
+
+    fn restore_card_snoozes(&self, snoozes: &[(i64, Option<i64>)]) -> CoreResult<()> {
+        cards::restore_card_snoozes(&mut self.lock(), snoozes)
+    }
+
+    fn is_card_snoozed(&self, card_id: i64, now_ms: i64) -> CoreResult<bool> {
+        cards::is_card_snoozed(&self.lock(), card_id, now_ms)
     }
 
     fn undo_answer(
@@ -1490,27 +1592,14 @@ impl StudyStore for SqliteStorage {
         created_ms: i64,
         now_ms: i64,
     ) -> CoreResult<()> {
-        let conn = self.lock();
-        let has_active = game::has_active_ledger_row_on_day(
-            &conn,
-            bibalak_core::progress::NIL_USER_ID,
+        revoke_streak_freeze_if_inactive_tx(
+            &self.lock(),
             day,
             tz_offset_minutes,
             rollover_hour,
             created_ms,
-            None,
-        )?;
-        if !has_active {
-            let key = format!("freeze_earn:streak:{day}");
-            conn.execute(
-                "UPDATE freeze_token_ledger
-                 SET deleted_at = ?1, updated_at = ?1, usn = -1
-                 WHERE user_id = ?2 AND source_key = ?3 AND deleted_at IS NULL",
-                params![now_ms, bibalak_core::progress::NIL_USER_ID, key],
-            )
-            .map_err(storage_err)?;
-        }
-        Ok(())
+            now_ms,
+        )
     }
 
     fn cards_by_ids(&self, card_ids: &[i64]) -> CoreResult<Vec<bibalak_core::model::Card>> {
@@ -1765,7 +1854,7 @@ impl MaintenanceStore for SqliteStorage {
     fn ensure_collection(&self, now_ms: i64) -> CoreResult<i64> {
         let created = study::ensure_collection(&self.lock(), now_ms)?;
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         crate::stock::seed_if_empty(&tx, now_ms)?;
         crate::tags::backfill_tag_registry_once(&tx)?;
         tx.commit().map_err(storage_err)?;
@@ -1930,6 +2019,26 @@ impl ProgressStore for SqliteStorage {
         study::progress_by_deck(
             &self.lock(),
             user_id,
+            tz_offset_minutes,
+            rollover_hour,
+            now_ms,
+            created_ms,
+        )
+    }
+
+    fn progress_window(
+        &self,
+        user_id: &str,
+        deck_ids: Option<&[i64]>,
+        tz_offset_minutes: i32,
+        rollover_hour: u8,
+        now_ms: i64,
+        created_ms: i64,
+    ) -> CoreResult<bibalak_core::progress::ProgressWindowDto> {
+        study::progress_window(
+            &self.lock(),
+            user_id,
+            deck_ids,
             tz_offset_minutes,
             rollover_hour,
             now_ms,
@@ -2302,7 +2411,7 @@ impl GameStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<bool> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let granted = crate::game::grant_unlocked_cosmetic_tx(&tx, user_id, item_key, now_ms)?;
         tx.commit().map_err(storage_err)?;
         Ok(granted)
@@ -2318,7 +2427,7 @@ impl GameStore for SqliteStorage {
         now_ms: i64,
     ) -> CoreResult<String> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let spend_id = crate::game::spend_gold_tx(
             &tx,
             user_id,
@@ -2358,7 +2467,7 @@ impl GameStore for SqliteStorage {
         ctx: &bibalak_core::game_depth::GameEvalContext,
     ) -> CoreResult<bibalak_core::game_depth::ApplyAnswerOutcome> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let (reward_granted, revlog_id) =
             study::apply_answer_returning_id(&tx, card_id, next, due, log, reward)?;
         let lid = reward.filter(|_| reward_granted).map(|r| r.id.as_str());
@@ -2392,7 +2501,7 @@ impl GameStore for SqliteStorage {
         ctx: &bibalak_core::game_depth::GameEvalContext,
     ) -> CoreResult<bibalak_core::game_depth::ApplyAnswerFullOutcome> {
         let mut conn = self.lock();
-        let tx = conn.transaction().map_err(storage_err)?;
+        let tx = conn.savepoint().map_err(storage_err)?;
         let (reward_granted, revlog_id) =
             study::apply_answer_returning_id(&tx, card_id, next, due, log, reward)?;
         let lid = reward.filter(|_| reward_granted).map(|r| r.id.as_str());
@@ -2620,6 +2729,191 @@ impl GameStore for SqliteStorage {
     }
 }
 
+impl UndoStore for SqliteStorage {
+    fn with_undo_tx(&self, f: &mut dyn FnMut() -> CoreResult<()>) -> CoreResult<()> {
+        let me = std::thread::current().id();
+        let is_outer = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            while st.conn.is_none() || (st.tx_owner.is_some() && st.tx_owner != Some(me)) {
+                st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            if st.tx_depth == 0 {
+                let conn = st.conn.take().expect("connection checked Some");
+                let res = conn.execute_batch("BEGIN IMMEDIATE");
+                st.conn = Some(conn);
+                if let Err(e) = res {
+                    self.cv.notify_all();
+                    return Err(storage_err(e));
+                }
+                st.tx_owner = Some(me);
+                st.tx_depth = 1;
+                true
+            } else {
+                let conn = st.conn.take().expect("connection checked Some");
+                let sp = format!("undo_outer_{}", st.tx_depth);
+                let res = conn.execute_batch(&format!("SAVEPOINT {sp}"));
+                st.conn = Some(conn);
+                if let Err(e) = res {
+                    self.cv.notify_all();
+                    return Err(storage_err(e));
+                }
+                st.tx_depth += 1;
+                false
+            }
+        };
+
+        struct TxGuard<'a> {
+            storage: &'a SqliteStorage,
+            is_outer: bool,
+            committed: bool,
+        }
+        impl Drop for TxGuard<'_> {
+            fn drop(&mut self) {
+                if self.committed {
+                    return;
+                }
+                let mut st = self.storage.state.lock().unwrap_or_else(|e| e.into_inner());
+                while st.conn.is_none() {
+                    st = self.storage.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                }
+                let conn = st.conn.take().expect("connection checked Some");
+                if self.is_outer {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    st.tx_depth = 0;
+                    st.tx_owner = None;
+                } else {
+                    st.tx_depth = st.tx_depth.saturating_sub(1);
+                    let sp = format!("undo_outer_{}", st.tx_depth);
+                    let _ = conn.execute_batch(&format!(
+                        "ROLLBACK TO SAVEPOINT {sp}; RELEASE SAVEPOINT {sp};"
+                    ));
+                }
+                st.conn = Some(conn);
+                self.storage.cv.notify_all();
+            }
+        }
+
+        let mut guard = TxGuard {
+            storage: self,
+            is_outer,
+            committed: false,
+        };
+        f()?;
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            while st.conn.is_none() {
+                st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            let conn = st.conn.take().expect("connection checked Some");
+            let res = if is_outer {
+                let r = conn.execute_batch("COMMIT");
+                if r.is_err() {
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+                st.tx_depth = 0;
+                st.tx_owner = None;
+                r
+            } else {
+                let sp_depth = st.tx_depth - 1;
+                let sp = format!("undo_outer_{sp_depth}");
+                st.tx_depth = sp_depth;
+                conn.execute_batch(&format!("RELEASE SAVEPOINT {sp}"))
+            };
+            st.conn = Some(conn);
+            guard.committed = true;
+            self.cv.notify_all();
+            res.map_err(storage_err)?;
+        }
+        Ok(())
+    }
+
+    fn load_undo_journal(&self, now_ms: i64) -> CoreResult<Vec<PersistedUndoRow>> {
+        crate::undo_journal::load_undo_journal(&mut self.lock(), now_ms)
+    }
+
+    fn insert_undo_entry(
+        &self,
+        created_ms: i64,
+        card_id: Option<i64>,
+        label_json: &str,
+        payload_json: &str,
+        size_bytes: i64,
+        now_ms: i64,
+    ) -> CoreResult<i64> {
+        crate::undo_journal::insert_undo_entry(
+            &mut self.lock(),
+            created_ms,
+            card_id,
+            label_json,
+            payload_json,
+            size_bytes,
+            now_ms,
+        )
+    }
+
+    fn delete_undo_entry(&self, id: i64) -> CoreResult<()> {
+        crate::undo_journal::delete_undo_entry(&self.lock(), id)
+    }
+
+    fn rebase_undo_journal_after_undo(
+        &self,
+        undone_id: i64,
+        transitions: &[(bibalak_core::undo::UndoTable, i64, i64)],
+        now_ms: i64,
+    ) -> CoreResult<()> {
+        crate::undo_journal::rebase_undo_journal_after_undo(
+            &self.lock(),
+            undone_id,
+            transitions,
+            now_ms,
+        )
+    }
+
+    fn clear_undo_journal(&self) -> CoreResult<()> {
+        crate::undo_journal::clear_undo_journal(&self.lock())
+    }
+
+    fn is_undo_payload_stale(&self, payload: &UndoPayload) -> CoreResult<bool> {
+        crate::undo_journal::is_undo_payload_stale(&self.lock(), payload)
+    }
+
+    fn apply_undo_payload(&self, payload: &UndoPayload, now_ms: i64) -> CoreResult<()> {
+        crate::undo_journal::apply_undo_payload(&mut self.lock(), payload, now_ms)
+    }
+
+    fn card_versions(&self, card_ids: &[i64]) -> CoreResult<Vec<RowVersion>> {
+        crate::undo_journal::card_versions(&self.lock(), card_ids)
+    }
+
+    fn note_versions(&self, note_ids: &[i64]) -> CoreResult<Vec<RowVersion>> {
+        crate::undo_journal::note_versions(&self.lock(), note_ids)
+    }
+
+    fn note_card_versions(&self, note_ids: &[i64]) -> CoreResult<Vec<RowVersion>> {
+        crate::undo_journal::note_card_versions(&self.lock(), note_ids)
+    }
+
+    fn deck_versions(&self, deck_ids: &[i64]) -> CoreResult<Vec<RowVersion>> {
+        crate::undo_journal::deck_versions(&self.lock(), deck_ids)
+    }
+
+    fn deck_config_version(&self, config_id: i64) -> CoreResult<Option<i64>> {
+        crate::undo_journal::deck_config_version(&self.lock(), config_id)
+    }
+
+    fn snapshot_notes_for_delete(&self, note_ids: &[i64]) -> CoreResult<RemovedNotes> {
+        crate::undo_journal::snapshot_notes_for_delete(&self.lock(), note_ids)
+    }
+
+    fn note_tag_snapshots(&self, note_ids: &[i64]) -> CoreResult<Vec<NoteTagSnapshot>> {
+        crate::undo_journal::note_tag_snapshots(&self.lock(), note_ids)
+    }
+
+    fn note_ids_with_tag(&self, tag: &str) -> CoreResult<Vec<i64>> {
+        crate::undo_journal::note_ids_with_tag(&self.lock(), tag)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2741,6 +3035,7 @@ mod tests {
                         usn: -1,
                         collapsed: false,
                         is_filtered: false,
+                        common_json: "{}".into(),
                     },
                     Deck {
                         id: 3,
@@ -2751,6 +3046,7 @@ mod tests {
                         usn: -1,
                         collapsed: false,
                         is_filtered: false,
+                        common_json: "{}".into(),
                     },
                 ],
                 notetypes: vec![Notetype {
@@ -2903,5 +3199,38 @@ mod tests {
         });
         assert!(handle.join().is_err());
         assert!(storage.schema_version().is_ok());
+    }
+
+    #[test]
+    fn remote_images_flag_and_policy_persist_in_sqlite() {
+        use bibalak_core::ipc::RemoteImagesPolicy;
+        use bibalak_core::model::{apply_remote_images_flag, parse_remote_images_flag};
+
+        let s = storage();
+        s.ensure_collection(1_700_000_000_000).unwrap();
+        assert_eq!(
+            s.get_remote_images_policy().unwrap(),
+            RemoteImagesPolicy::Ask
+        );
+        s.set_remote_images_policy(RemoteImagesPolicy::AlwaysBlock, 1_700_000_000_100)
+            .unwrap();
+        assert_eq!(
+            s.get_remote_images_policy().unwrap(),
+            RemoteImagesPolicy::AlwaysBlock
+        );
+
+        let d = s.create_deck("RemoteTest", 1_700_000_000_000).unwrap();
+        assert_eq!(parse_remote_images_flag(&d.common_json), None);
+
+        let next_common = apply_remote_images_flag(r#"{"otherKey":1}"#, Some(true));
+        s.set_deck_common(d.id, &next_common, 1_700_000_000_200)
+            .unwrap();
+        let reloaded = s.deck_by_id(d.id).unwrap().unwrap();
+        assert_eq!(parse_remote_images_flag(&reloaded.common_json), Some(true));
+        assert!(reloaded.common_json.contains(r#""otherKey":1"#));
+
+        let exported = s.dump_collection().unwrap();
+        let dumped = exported.decks.iter().find(|x| x.id == d.id).unwrap();
+        assert_eq!(parse_remote_images_flag(&dumped.common_json), Some(true));
     }
 }

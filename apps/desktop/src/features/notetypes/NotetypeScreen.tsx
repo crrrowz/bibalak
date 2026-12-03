@@ -1,368 +1,65 @@
-import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, BookType, Copy, Trash2 } from "lucide-react";
-import type { FieldKind, FieldOptions, NotetypeDetail, TemplateSummary } from "@bibalak/ipc-types";
+import { lazy, Suspense, useEffect, type MutableRefObject } from "react";
+import { useBlocker } from "@tanstack/react-router";
+import { AlertCircle, AlertTriangle, BookType, Plus } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmptyState } from "@/components/EmptyState";
-import { ScreenHeader } from "@/components/ScreenHeader";
 import { Button } from "@/components/ui/button";
-import { FieldsTab } from "@/features/notetypes/FieldsTab";
-import { NotetypeSidebar } from "@/features/notetypes/NotetypeSidebar";
-import { StylingTab } from "@/features/notetypes/StylingTab";
-import { TemplatesTab } from "@/features/notetypes/TemplatesTab";
-import { t } from "@/lib/i18n";
-import { handleTabListKeyDown } from "@/lib/a11y";
-import { ipc, isTauri } from "@/lib/ipc";
-import { queryKeys } from "@/lib/queryKeys";
-import { useTheme } from "@/stores/theme";
-import { toast } from "@/stores/toast";
+import { Dialog } from "@/components/ui/dialog";
+import { NotetypeReplaceDialog } from "@/features/notetypes/NotetypeReplaceDialog";
+import { compilePresetClient, hasAllRequiredSlots } from "@/features/notetypes/simplePresetHelpers";
+import {
+  type RouteBlockerState,
+  useNotetypeController,
+} from "@/features/notetypes/state/useNotetypeController";
+import { ChangeLayoutSheet } from "@/features/notetypes/studio/ChangeLayoutSheet";
+import { FieldDetailSheet } from "@/features/notetypes/studio/FieldDetailSheet";
+import { LazyStudioNewNotetypeDialog } from "@/features/notetypes/studio/LazyStudioNewNotetypeDialog";
+import { StudioCardStage } from "@/features/notetypes/studio/StudioCardStage";
+import { StudioDesignTab } from "@/features/notetypes/studio/StudioDesignTab";
+import { StudioFieldsSection } from "@/features/notetypes/studio/StudioFieldsSection";
+import { StudioShell } from "@/features/notetypes/studio/StudioShell";
+import { mapLintHintsToProblems } from "@/features/notetypes/studio/lintMapping";
+import { t, useLocale } from "@/lib/i18n";
 
-type Tab = "fields" | "templates" | "styling";
+const LazyStudioCodeTab = lazy(() => import("@/features/notetypes/studio/StudioCodeTab"));
 
-/** Note Types editor orchestrator managing sidebar selection, tabs, dirty template guards, and IPC mutations. */
+function NotetypeRouteBlocker({
+  isDirtyRef,
+  onBlockerChange,
+}: {
+  isDirtyRef: MutableRefObject<boolean>;
+  onBlockerChange: (blocker: RouteBlockerState | null) => void;
+}) {
+  const blocker = useBlocker({
+    shouldBlockFn: () => isDirtyRef.current,
+    enableBeforeUnload: false,
+    withResolver: true,
+  });
+
+  useEffect(() => {
+    onBlockerChange({
+      status: blocker.status,
+      proceed: blocker.proceed,
+      reset: blocker.reset,
+    });
+    return () => onBlockerChange(null);
+  }, [blocker.proceed, blocker.reset, blocker.status, onBlockerChange]);
+
+  return null;
+}
+
+/**
+ * Note Types Card Studio screen (`NTR2`): composes `StudioShell` over
+ * `useNotetypeController` (`notetypeDraft` + `studioUi` + real IPC queries/mutations).
+ */
 export function NotetypeScreen() {
-  const tauri = isTauri();
-  const queryClient = useQueryClient();
-  const night = useTheme((s) => s.resolved === "dark");
+  useLocale((s) => s.locale);
+  const c = useNotetypeController();
+  const { draftApi, queries, mutations, studioUi, dispatchUi } = c;
+  const { detail: nt, layoutCatalog } = queries;
+  const { selectedTemplateOrd, editorMode, draftPreset, cssDraft, isDirty, draft } = draftApi;
 
-  const notetypes = useQuery({
-    queryKey: queryKeys.notetypes,
-    queryFn: () => ipc.listNotetypes(),
-    enabled: tauri,
-  });
-
-  const stockNames = useQuery({
-    queryKey: queryKeys.notetypesStock,
-    queryFn: () => ipc.listStockNotetypes(),
-    enabled: tauri,
-    staleTime: Infinity,
-  });
-
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState<Tab>("fields");
-  const [selectedTemplateOrd, setSelectedTemplateOrd] = useState<number>(0);
-  const [mutationError, setMutationError] = useState<string | null>(null);
-
-  const [confirmDialogState, setConfirmDialogState] = useState<{
-    open: boolean;
-    title: string;
-    description: string;
-    onConfirm: () => void;
-  }>({
-    open: false,
-    title: "",
-    description: "",
-    onConfirm: () => {},
-  });
-
-  // Auto-select first notetype when list loads.
-  useEffect(() => {
-    if (selectedId === null && notetypes.data && notetypes.data.length > 0) {
-      setSelectedId(notetypes.data[0].id);
-    }
-  }, [notetypes.data, selectedId]);
-
-  const detail = useQuery({
-    queryKey: queryKeys.notetype(selectedId!),
-    queryFn: () => ipc.getNotetype(selectedId!),
-    enabled: tauri && selectedId !== null,
-    staleTime: 30_000,
-  });
-
-  const nt: NotetypeDetail | null = detail.data ?? null;
-
-  const [tmplName, setTmplName] = useState("");
-  const [tmplQfmt, setTmplQfmt] = useState("");
-  const [tmplAfmt, setTmplAfmt] = useState("");
-
-  const template: TemplateSummary | undefined = nt?.templates.find(
-    (tmpl) => Number(tmpl.ord) === selectedTemplateOrd,
-  );
-
-  // Sync local template state only when switching templates (prevents refetch overwriting drafts).
-  const lastTemplateKeyRef = useRef<string>("");
-  const currentTemplateKey = `${selectedId}:${selectedTemplateOrd}`;
-  useEffect(() => {
-    if (template && lastTemplateKeyRef.current !== currentTemplateKey) {
-      lastTemplateKeyRef.current = currentTemplateKey;
-      setTmplName(template.name);
-      setTmplQfmt(template.qfmt);
-      setTmplAfmt(template.afmt);
-    }
-  }, [currentTemplateKey, template]);
-
-  const isTemplateDirty =
-    template &&
-    (tmplName !== template.name || tmplQfmt !== template.qfmt || tmplAfmt !== template.afmt);
-
-  const lastCssNtIdRef = useRef<number | null>(null);
-  const [cssDraft, setCssDraft] = useState("");
-  useEffect(() => {
-    if (nt && lastCssNtIdRef.current !== nt.id) {
-      lastCssNtIdRef.current = nt.id;
-      setCssDraft(nt.css);
-    }
-  }, [nt]);
-
-  const isCssDirty = Boolean(nt && cssDraft !== nt.css);
-
-  const confirmSwitch = (action: () => void, includeCss = false) => {
-    if (isTemplateDirty || (includeCss && isCssDirty)) {
-      setConfirmDialogState({
-        open: true,
-        title: t("notetypes.title"),
-        description: t("notetypes.unsavedChanges"),
-        onConfirm: () => {
-          setConfirmDialogState((s) => ({ ...s, open: false }));
-          lastTemplateKeyRef.current = "";
-          if (includeCss) {
-            lastCssNtIdRef.current = null;
-          }
-          action();
-        },
-      });
-      return;
-    }
-    action();
-  };
-
-  const [previewNoteIndex, setPreviewNoteIndex] = useState(0);
-  useEffect(() => {
-    setPreviewNoteIndex(0);
-  }, [selectedId]);
-
-  const hasNoteLookup = typeof ipc.searchNoteRows === "function";
-  const sampleNoteRows = useQuery({
-    queryKey: queryKeys.notetypesSampleNotes(selectedId),
-    queryFn: () => {
-      const escaped = nt!.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-      return ipc.searchNoteRows(`note:"${escaped}"`, 0, "sort_field", true, 20);
-    },
-    enabled: tauri && selectedId !== null && !!nt && hasNoteLookup,
-    staleTime: 30_000,
-  });
-
-  const sampleNoteList = sampleNoteRows.data ?? [];
-  const clampedNoteIdx =
-    sampleNoteList.length > 0 ? Math.min(previewNoteIndex, sampleNoteList.length - 1) : 0;
-  const sampleNoteId = sampleNoteList[clampedNoteIdx]?.note_id ?? null;
-  const hasGetNote = typeof ipc.getNote === "function";
-  const sampleNote = useQuery({
-    queryKey: queryKeys.notesDetail(sampleNoteId ?? -1),
-    queryFn: () => ipc.getNote(sampleNoteId!),
-    enabled: tauri && sampleNoteId !== null && hasGetNote,
-    staleTime: 30_000,
-  });
-
-  const sampleFields =
-    sampleNote.data?.fields && sampleNote.data.fields.length > 0
-      ? sampleNote.data.fields.map((f) => f.value)
-      : (nt?.fields.map((f, idx) =>
-          Number(nt.kind) === 1 && idx === 0 ? `Sample {{c1::${f.name}}} text` : `(${f.name})`,
-        ) ?? []);
-
-  const preview = useQuery({
-    queryKey: queryKeys.notetypesPreview(
-      selectedId,
-      selectedTemplateOrd,
-      tmplQfmt,
-      tmplAfmt,
-      cssDraft,
-      sampleFields.join("\u001f"),
-    ),
-    queryFn: () =>
-      ipc.previewTemplate(selectedId!, selectedTemplateOrd, sampleFields, tmplQfmt, tmplAfmt),
-    enabled: tauri && selectedId !== null && !!template,
-    staleTime: 0,
-  });
-
-  function invalidate() {
-    setMutationError(null);
-    void queryClient.invalidateQueries({ queryKey: queryKeys.notetypes });
-    if (selectedId !== null) {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.notetype(selectedId),
-      });
-    }
-  }
-
-  const reportError = (message: string) => {
-    setMutationError(message);
-    toast.error(message);
-  };
-
-  const handleMutationError = (err: unknown) => {
-    reportError(err instanceof Error ? err.message : String(err));
-  };
-
-  const createNotetype = useMutation({
-    mutationFn: (name: string) => ipc.createNotetype(name, 0),
-    onSuccess: (d) => {
-      invalidate();
-      setSelectedId(d.id);
-    },
-    onError: handleMutationError,
-  });
-
-  const addStockNotetype = useMutation({
-    mutationFn: (index: number) => ipc.addStockNotetype(index),
-    onSuccess: (d) => {
-      invalidate();
-      setSelectedId(d.id);
-    },
-    onError: handleMutationError,
-  });
-
-  const deleteNotetype = useMutation({
-    mutationFn: (id: number) => ipc.deleteNotetype(id),
-    onSuccess: () => {
-      setSelectedId(null);
-      invalidate();
-    },
-    onError: handleMutationError,
-  });
-
-  const duplicateNotetype = useMutation({
-    mutationFn: ({ id, copyNameBase }: { id: number; copyNameBase: string }) =>
-      ipc.duplicateNotetype(id, copyNameBase),
-    onSuccess: (d) => {
-      invalidate();
-      setSelectedId(d.id);
-      setSelectedTemplateOrd(0);
-    },
-    onError: handleMutationError,
-  });
-
-  const renameNotetype = useMutation({
-    mutationFn: ({ id, name }: { id: number; name: string }) => ipc.renameNotetype(id, name),
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const saveCss = useMutation({
-    mutationFn: ({ id, css }: { id: number; css: string }) => ipc.saveNotetypeCss(id, css),
-    onSuccess: () => {
-      invalidate();
-      toast.success(t("browse.saved"));
-    },
-    onError: handleMutationError,
-  });
-
-  const addField = useMutation({
-    mutationFn: async ({ name, kind }: { name: string; kind: FieldKind }) => {
-      const targetId = selectedId!;
-      await ipc.addField(targetId, name);
-      if (kind !== "text") {
-        const nextOrd =
-          nt && nt.fields.length > 0 ? Math.max(...nt.fields.map((f) => Number(f.ord))) + 1 : 0;
-        await ipc.saveFieldOptions(targetId, nextOrd, {
-          direction: "auto",
-          font: "",
-          size: 0,
-          description: "",
-          kind,
-        });
-      }
-    },
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const removeField = useMutation({
-    mutationFn: (ord: number) => ipc.removeField(selectedId!, ord),
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const renameField = useMutation({
-    mutationFn: ({ ord, name }: { ord: number; name: string }) =>
-      ipc.renameField(selectedId!, ord, name),
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const moveField = useMutation({
-    mutationFn: ({ ord, direction }: { ord: number; direction: -1 | 1 }) => {
-      if (!nt) throw new Error("no notetype");
-      const n = nt.fields.length;
-      const newOrder = Array.from({ length: n }, (_, i) => i);
-      const targetOrd = ord + direction;
-      if (targetOrd < 0 || targetOrd >= n) throw new Error("out of range");
-      newOrder[ord] = targetOrd;
-      newOrder[targetOrd] = ord;
-      return ipc.reorderFields(selectedId!, newOrder);
-    },
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const saveFieldOptions = useMutation({
-    mutationFn: ({ ord, options }: { ord: number; options: FieldOptions }) =>
-      ipc.saveFieldOptions(selectedId!, ord, options),
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const setSortField = useMutation({
-    mutationFn: (ord: number) => ipc.setSortField(selectedId!, ord),
-    onSuccess: () => {
-      invalidate();
-      void queryClient.invalidateQueries({ queryKey: queryKeys.notesAll });
-    },
-    onError: handleMutationError,
-  });
-
-  const addTemplate = useMutation({
-    mutationFn: () => {
-      const f1 = nt?.fields[0]?.name ?? "Front";
-      const f2 = nt?.fields[1]?.name ?? f1;
-      return ipc.addTemplate(
-        selectedId!,
-        `Card ${(nt?.templates.length ?? 0) + 1}`,
-        `{{${f1}}}`,
-        `{{FrontSide}}\n\n<hr id=answer>\n\n{{${f2}}}`,
-      );
-    },
-    onSuccess: invalidate,
-    onError: handleMutationError,
-  });
-
-  const removeTemplate = useMutation({
-    mutationFn: (ord: number) => ipc.removeTemplate(selectedId!, ord),
-    onSuccess: () => {
-      setSelectedTemplateOrd(0);
-      lastTemplateKeyRef.current = "";
-      invalidate();
-    },
-    onError: handleMutationError,
-  });
-
-  const saveTemplate = useMutation({
-    mutationFn: ({
-      ord,
-      name,
-      qfmt,
-      afmt,
-    }: {
-      ord: number;
-      name: string;
-      qfmt: string;
-      afmt: string;
-    }) => ipc.saveTemplate(selectedId!, ord, name, qfmt, afmt),
-    onSuccess: () => {
-      lastTemplateKeyRef.current = "";
-      invalidate();
-      toast.success(t("browse.saved"));
-    },
-    onError: handleMutationError,
-  });
-
-  const [ntNameDraft, setNtNameDraft] = useState("");
-  useEffect(() => {
-    setNtNameDraft(nt?.name ?? "");
-  }, [nt?.id, nt?.name]);
-
-  if (!tauri) {
+  if (!c.tauri) {
     return (
       <EmptyState
         icon={BookType}
@@ -372,247 +69,495 @@ export function NotetypeScreen() {
     );
   }
 
-  return (
-    <div className="flex h-full flex-col">
-      <ScreenHeader title={t("notetypes.title")} description={t("notetypes.description")} />
+  const missingSimpleSlots =
+    editorMode === "simple" && draftPreset && nt
+      ? !hasAllRequiredSlots(draftPreset, layoutCatalog, draft?.fields ?? nt.fields)
+      : false;
 
+  const dialogs = (
+    <>
+      {c.hasRouter && (
+        <NotetypeRouteBlocker isDirtyRef={c.isDirtyRef} onBlockerChange={c.setRouteBlocker} />
+      )}
       <ConfirmDialog
-        open={confirmDialogState.open}
-        title={confirmDialogState.title}
-        description={confirmDialogState.description}
-        onConfirm={confirmDialogState.onConfirm}
-        onCancel={() => setConfirmDialogState((s) => ({ ...s, open: false }))}
+        open={c.confirmDialogState.open}
+        title={c.confirmDialogState.title}
+        description={c.confirmDialogState.description}
+        variant={c.confirmDialogState.variant}
+        confirmLabel={c.confirmDialogState.confirmLabel}
+        onConfirm={c.confirmDialogState.onConfirm}
+        onCancel={() => c.setConfirmDialogState((s) => ({ ...s, open: false }))}
       />
 
-      {mutationError && (
+      <Dialog
+        open={c.unsavedDialogOpen}
+        onClose={c.handleUnsavedCancel}
+        role="alertdialog"
+        ariaLabel={t("notetypes.studio.unsavedPromptTitle")}
+        className="max-w-sm p-6"
+      >
+        <div data-testid="unsaved-changes-dialog">
+          <div className="mb-4 flex items-center gap-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10">
+              <AlertTriangle className="size-5 text-primary" aria-hidden="true" />
+            </span>
+            <h2 className="text-base font-semibold">{t("notetypes.studio.unsavedPromptTitle")}</h2>
+          </div>
+          <p className="mb-6 text-sm text-muted-foreground">
+            {t("notetypes.studio.unsavedPromptDesc", { name: nt?.name ?? "" })}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-11 min-w-11 lg:min-h-9 lg:min-w-0"
+              onClick={c.handleUnsavedCancel}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 min-w-11 text-destructive hover:text-destructive lg:min-h-9 lg:min-w-0"
+              onClick={c.handleUnsavedDiscard}
+            >
+              {t("notetypes.studio.discard")}
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11 min-w-11 lg:min-h-9 lg:min-w-0"
+              disabled={
+                missingSimpleSlots ||
+                mutations.savePreset.isPending ||
+                mutations.saveAdvanced.isPending ||
+                mutations.renameNotetype.isPending
+              }
+              onClick={() => void c.handleUnsavedSave()}
+            >
+              {t("notetypes.studio.save")}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      <NotetypeReplaceDialog
+        open={c.replaceDialogOpen}
+        hasNoteType={Boolean(nt)}
+        onClose={() => c.setReplaceDialogOpen(false)}
+        onDuplicateFirst={() => {
+          c.setReplaceDialogOpen(false);
+          if (nt) {
+            mutations.duplicateNotetype.mutate({
+              id: nt.id,
+              copyNameBase: t("notetypes.copyName", { name: nt.name }),
+            });
+          }
+        }}
+        onChooseLayout={() => c.openChangeLayoutForReplace()}
+      />
+
+      {c.newDialogOpen && (
+        <Suspense fallback={null}>
+          <LazyStudioNewNotetypeDialog
+            open
+            layouts={layoutCatalog}
+            notetypesList={queries.notetypesList}
+            activeNotetypeId={nt?.id ?? null}
+            activeNotetypeDetail={nt}
+            night={c.previewNight}
+            isSubmitting={mutations.createNotetypeFromPlan.isPending}
+            submitError={c.mutationError}
+            onClearError={() => c.setMutationError(null)}
+            onClose={() => c.setNewDialogOpen(false)}
+            onCreate={(plan) => mutations.createNotetypeFromPlan.mutate(plan)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+
+  if (queries.isLoadingList || (queries.notetypesList.length > 0 && (!nt || !c.activeStudioItem))) {
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-background">
+        {dialogs}
+        <div
+          data-testid="studio-loading-shell"
+          className="flex h-full min-h-0 flex-1 flex-col bg-background lg:flex-row lg:overflow-hidden"
+        >
+          <aside className="hidden min-h-0 w-[19rem] shrink-0 flex-col border-e border-border bg-card min-[1440px]:flex" />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="h-[61px] shrink-0 border-b border-border bg-card/70 px-4 py-3" />
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-clip">
+              <div className="flex min-h-[20rem] flex-1 items-center justify-center bg-background p-4 sm:p-5 lg:min-h-0 lg:min-w-0 xl:min-w-[480px]">
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t("common.loading")}
+                </p>
+              </div>
+              <aside
+                data-testid="studio-loading-inspector"
+                className="flex w-full shrink-0 flex-col border-t border-border bg-card/50 lg:min-h-0 lg:w-[18rem] lg:overflow-clip lg:border-s lg:border-t-0 min-[1360px]:w-[20rem] min-[1440px]:w-[23rem]"
+              >
+                <div className="space-y-3 p-3">
+                  <div className="h-[46px] rounded-[14px] border border-border bg-card" />
+                  <div className="h-[46px] rounded-[14px] border border-border bg-card" />
+                  <div className="h-56 rounded-[14px] border border-border bg-card" />
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!nt || !c.activeStudioItem) {
+    return (
+      <div className="flex h-full flex-col">
+        {dialogs}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+          <p>{t("notetypes.select")}</p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => c.setNewDialogOpen(true)}
+            className="min-h-11 gap-1.5 sm:min-h-9"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            <span>{t("notetypes.studio.newButton")}</span>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const useDesignPreview = editorMode === "simple" && Boolean(draftPreset);
+  const stageQuestionHtml = useDesignPreview
+    ? queries.simplePreviewQuestion
+    : queries.previewQuestion;
+  const stageAnswerHtml = useDesignPreview ? queries.simplePreviewAnswer : queries.previewAnswer;
+  const stageCss = useDesignPreview ? queries.simplePreviewCss : cssDraft;
+  const stageTemplateCount = useDesignPreview
+    ? queries.simpleTemplateCount
+    : Math.max(1, nt.templates.length);
+  const stageNoteLabel = queries.activeSampleNoteLabel;
+
+  const isCodeWorkspaceVisible =
+    c.viewport.mode === "phone" ? studioUi.phoneSegment === "code" : studioUi.activeTab === "code";
+
+  const stageSlot = (
+    <StudioCardStage
+      noteTypeId={nt.id}
+      questionHtml={stageQuestionHtml}
+      answerHtml={stageAnswerHtml}
+      css={stageCss}
+      tauri={c.tauri}
+      templateCount={stageTemplateCount}
+      cardIndex={useDesignPreview ? queries.clampedSimpleOrd : studioUi.cardOrd}
+      side={studioUi.cardSide}
+      sampleNoteIndex={studioUi.sampleIndex}
+      totalNotes={queries.selectedNoteCount}
+      hasSampleNote={queries.hasSampleNote}
+      noteLabel={stageNoteLabel}
+      previewNight={c.previewNight}
+      previewDevice={studioUi.previewDevice}
+      compact={isCodeWorkspaceVisible}
+      onCardIndexChange={(idx) => {
+        dispatchUi({ type: "setCardOrd", ord: idx });
+        if (!useDesignPreview) {
+          draftApi.selectTemplate(idx);
+        }
+      }}
+      onSideChange={(side) => dispatchUi({ type: "setCardSide", side })}
+      onFlip={() => dispatchUi({ type: "flipCard" })}
+      onStepSampleNote={(delta) =>
+        dispatchUi({
+          type: "stepSampleIndex",
+          delta,
+          total: queries.selectedNoteCount,
+        })
+      }
+      onToggleNight={() => dispatchUi({ type: "togglePreviewTheme", appNight: c.appNight })}
+      onDeviceChange={(device) => dispatchUi({ type: "setPreviewDevice", device })}
+    />
+  );
+
+  const designInspectorSlot = (
+    <StudioDesignTab
+      item={c.activeStudioItem}
+      previewNight={c.previewNight}
+      layoutCatalog={layoutCatalog}
+      stylePreviews={queries.styleMiniPreviews}
+      onOpenChangeLayout={() => {
+        c.setChangeLayoutMode("change");
+        c.setChangeLayoutOpen(true);
+      }}
+      onOpenCodeTab={() => c.handleStudioTabChange("code")}
+      onUpdatePreset={(updater) => {
+        if (draftPreset) draftApi.editPreset(updater(draftPreset));
+      }}
+      onCreateAndMapField={(slotId, fieldName, kind) =>
+        void c.createFieldAndMap(slotId, fieldName, kind)
+      }
+    />
+  );
+
+  const fieldsInspectorSlot = (
+    <StudioFieldsSection
+      item={c.activeStudioItem}
+      onReorderField={(fromIndex, toIndex) => draftApi.reorderFieldsDraft(fromIndex, toIndex)}
+      onAddField={(name, kind) => draftApi.addFieldDraft(name, kind)}
+      onOpenFieldDetail={c.openFieldDetailByIndex}
+    />
+  );
+
+  const draftTemplates = draft?.templates ?? nt.templates;
+  const generatedDesignCode =
+    editorMode === "simple" && draftPreset && !nt.is_image_occlusion
+      ? (() => {
+          const compiled = compilePresetClient(
+            draftPreset,
+            draft?.fields ?? nt.fields,
+            layoutCatalog,
+          );
+          return {
+            templates: compiled.templates.map((tmpl, idx) => ({
+              ord: BigInt(idx),
+              name: tmpl.name,
+              qfmt: tmpl.qfmt,
+              afmt: tmpl.afmt,
+            })),
+            css:
+              useDesignPreview && queries.simplePreviewCss
+                ? queries.simplePreviewCss
+                : compiled.css,
+          };
+        })()
+      : null;
+  const codeStudioItem = generatedDesignCode
+    ? {
+        ...c.activeStudioItem,
+        templates: generatedDesignCode.templates,
+        css: generatedDesignCode.css,
+      }
+    : c.activeStudioItem;
+  const activeCodeTemplates = codeStudioItem.templates;
+  const activeCodeCss = codeStudioItem.css;
+  const activeCodeCardIdx = Math.max(
+    0,
+    activeCodeTemplates.findIndex((tmpl) => Number(tmpl.ord) === selectedTemplateOrd),
+  );
+  const mappedCodeProblems = isCodeWorkspaceVisible
+    ? mapLintHintsToProblems(queries.lintHints, activeCodeTemplates, activeCodeCss)
+    : [];
+
+  const codeWorkspaceSlot = isCodeWorkspaceVisible ? (
+    <Suspense
+      fallback={
+        <div
+          role="status"
+          data-testid="studio-code-skeleton"
+          className="flex min-h-[24rem] items-center justify-center rounded-[14px] border border-border bg-card text-sm text-muted-foreground"
+        >
+          {t("common.loading")}
+        </div>
+      }
+    >
+      <LazyStudioCodeTab
+        item={codeStudioItem}
+        cardIndex={activeCodeCardIdx}
+        side={studioUi.cardSide}
+        previewNight={c.previewNight}
+        stageSlot={c.viewport.mode !== "phone" ? stageSlot : undefined}
+        problems={mappedCodeProblems}
+        readOnly={editorMode === "simple"}
+        canAddTemplate={Number(nt.kind) === 0}
+        canResetToSimple={editorMode === "advanced" && !nt.is_image_occlusion}
+        isCreatingField={mutations.addField.isPending}
+        isPhoneViewport={c.viewport.mode === "phone"}
+        onCardIndexChange={(idx) => {
+          const targetOrd = Number(activeCodeTemplates[idx]?.ord ?? idx);
+          draftApi.selectTemplate(targetOrd);
+          dispatchUi({ type: "setCardOrd", ord: idx });
+        }}
+        onSideChange={(side) => dispatchUi({ type: "setCardSide", side })}
+        onTemplateNameChange={(idx, name) => {
+          const targetOrd = Number(draftTemplates[idx]?.ord ?? idx);
+          draftApi.editTemplate(targetOrd, { name });
+        }}
+        onAddTemplate={() => mutations.addTemplate.mutate()}
+        onRequestRemoveTemplate={(idx) => void c.requestRemoveTemplate(idx)}
+        onTemplateChange={(idx, field, value) => {
+          const targetOrd = Number(draftTemplates[idx]?.ord ?? idx);
+          draftApi.editTemplate(targetOrd, { [field]: value });
+        }}
+        onCssChange={draftApi.editCss}
+        onRequestUnlockCodeMode={() =>
+          c.handleRequestModeChange("advanced", undefined, generatedDesignCode ?? undefined)
+        }
+        onResetToSimple={() => c.handleRequestModeChange("simple")}
+        onCreateMissingField={(fieldName) =>
+          void mutations.addField.mutateAsync({ name: fieldName, kind: "text" })
+        }
+      />
+    </Suspense>
+  ) : null;
+
+  const isDesktop = c.viewport.mode === "desktop";
+  const changeLayoutSheetNode = (
+    <ChangeLayoutSheet
+      open={c.changeLayoutOpen}
+      docked={isDesktop && c.changeLayoutMode !== "replace"}
+      item={c.activeStudioItem}
+      mode={c.changeLayoutMode}
+      lockedKind={
+        c.changeLayoutMode === "replace" && nt && queries.selectedNoteCount > 0
+          ? Number(nt.kind)
+          : null
+      }
+      layoutCatalog={layoutCatalog}
+      currentPreview={
+        queries.simplePreviewQuestion
+          ? { html: queries.simplePreviewQuestion, css: queries.simplePreviewCss }
+          : undefined
+      }
+      layoutPreviews={queries.layoutMiniPreviews}
+      previewNight={c.previewNight}
+      onClose={c.closeChangeLayout}
+      onPreviewCandidate={c.handlePreviewCandidate}
+      onApplyLayout={(nextLayout) => c.applyLayoutChange(nextLayout)}
+    />
+  );
+
+  const fieldDetailSheetNode = (
+    <FieldDetailSheet
+      open={c.activeFieldDetail !== null}
+      docked={isDesktop}
+      field={c.activeFieldDetail}
+      otherFieldNames={c.otherActiveFieldNames}
+      canDelete={c.activeStudioItem.fields.length > 1}
+      onClose={() => c.setActiveFieldKey(null)}
+      onUpdateField={c.updateActiveField}
+      onDeleteField={() => {
+        if (c.activeFieldKey) {
+          draftApi.removeFieldDraft(c.activeFieldKey);
+          c.setActiveFieldKey(null);
+        }
+      }}
+      onRequestDelete={() => void c.requestDeleteActiveField()}
+    />
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      {c.mutationError && (
         <div
           role="alert"
-          className="flex items-center justify-between border-b border-destructive/20 bg-destructive/10 px-5 py-2 text-xs text-destructive"
+          className="flex shrink-0 items-center justify-between border-b border-destructive/20 bg-destructive/10 px-5 py-2 text-xs text-destructive"
         >
           <div className="flex items-center gap-2">
             <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-            <span>{mutationError}</span>
+            <span>{c.mutationError}</span>
           </div>
           <button
             type="button"
             aria-label={t("common.close")}
-            onClick={() => setMutationError(null)}
-            className="font-bold hover:opacity-75"
+            onClick={() => c.setMutationError(null)}
+            className="inline-flex min-h-11 min-w-11 items-center justify-center font-bold hover:opacity-75 lg:min-h-8 lg:min-w-8"
           >
             ×
           </button>
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        <NotetypeSidebar
-          notetypes={notetypes.data ?? []}
-          stockNames={stockNames.data ?? []}
-          selectedId={selectedId}
-          onSelect={(id) =>
-            confirmSwitch(() => {
-              setSelectedId(id);
-              setSelectedTemplateOrd(0);
-              setActiveTab("fields");
-            }, true)
+      <div className="flex min-h-0 flex-1 flex-col">
+        <StudioShell
+          items={c.studioItems}
+          activeItem={c.activeStudioItem}
+          searchQuery={studioUi.searchQuery}
+          activeTab={studioUi.activeTab}
+          phoneSegment={studioUi.phoneSegment}
+          phoneShowDetail={studioUi.phoneShowDetail}
+          isDirty={isDirty}
+          isSaving={
+            mutations.savePreset.isPending ||
+            mutations.saveAdvanced.isPending ||
+            mutations.renameNotetype.isPending ||
+            mutations.saveFieldBatch.isPending
           }
-          onCreateBlank={() => createNotetype.mutate(t("notetypes.defaultName"))}
-          onAddStock={(index) => addStockNotetype.mutate(index)}
+          saveDisabled={missingSimpleSlots}
+          saveWarningMessage={
+            missingSimpleSlots ? t("notetypes.studio.unsavedSimpleMissing") : null
+          }
+          headerBadgeLabel={
+            nt.is_image_occlusion ? t("notetypes.mode.imageOcclusionBadge") : undefined
+          }
+          listCollapsed={c.listCollapsed}
+          viewportMode={c.viewport.mode}
+          onToggleListCollapsed={() =>
+            dispatchUi({
+              type: "toggleListPinned",
+              defaultCollapsed: c.viewport.defaultCollapsed,
+            })
+          }
+          onSearchChange={(query) => dispatchUi({ type: "setSearchQuery", query })}
+          onSelectNotetype={(idStr) => {
+            const numericId = Number(idStr);
+            c.confirmSwitch(() => {
+              c.selectNotetypeWithUrl(numericId);
+              dispatchUi({
+                type: "resetForNotetype",
+                activeTab: "design",
+                showDetailOnPhone: true,
+              });
+            }, true);
+          }}
+          onBackToList={() => dispatchUi({ type: "setPhoneShowDetail", show: false })}
+          onRename={(name) => draftApi.editName(name)}
+          onDuplicate={() =>
+            mutations.duplicateNotetype.mutate({
+              id: nt.id,
+              copyNameBase: t("notetypes.copyName", { name: nt.name }),
+            })
+          }
+          onDelete={() =>
+            c.setConfirmDialogState({
+              open: true,
+              title: t("notetypes.delete"),
+              description: t("notetypes.deleteConfirm", { name: nt.name }),
+              onConfirm: () => {
+                mutations.deleteNotetype.mutate(nt.id);
+                c.setConfirmDialogState((s) => ({ ...s, open: false }));
+              },
+            })
+          }
+          onOpenNew={() => c.setNewDialogOpen(true)}
+          onTabChange={c.handleStudioTabChange}
+          onPhoneSegmentChange={(segment) => dispatchUi({ type: "setPhoneSegment", segment })}
+          onDiscard={() => {
+            c.setActiveFieldKey(null);
+            draftApi.discard(layoutCatalog);
+          }}
+          onSave={() => void c.handleSaveBar()}
+          stageSlot={stageSlot}
+          designInspectorSlot={designInspectorSlot}
+          fieldsInspectorSlot={fieldsInspectorSlot}
+          codeWorkspaceSlot={codeWorkspaceSlot}
+          dockedInspectorSheetSlot={
+            isDesktop && c.changeLayoutOpen && c.changeLayoutMode === "change"
+              ? changeLayoutSheetNode
+              : isDesktop && c.activeFieldDetail !== null
+                ? fieldDetailSheetNode
+                : undefined
+          }
+          fieldDetailSheetSlot={!isDesktop ? fieldDetailSheetNode : undefined}
+          changeLayoutSheetSlot={
+            c.changeLayoutMode === "change" ? changeLayoutSheetNode : undefined
+          }
         />
-
-        {nt ? (
-          <div className="flex min-w-0 flex-1 flex-col">
-            {/* Header: name + duplicate + delete */}
-            <div className="flex items-center gap-3 border-b border-border px-5 py-3">
-              <input
-                className="flex-1 rounded border border-transparent bg-transparent px-2 py-1 text-base font-semibold outline-none hover:border-input focus:border-ring focus:ring-1 focus:ring-ring"
-                value={ntNameDraft}
-                onChange={(e) => setNtNameDraft(e.target.value)}
-                onBlur={() => {
-                  const clean = ntNameDraft.trim();
-                  if (clean && clean !== nt.name) {
-                    renameNotetype.mutate({ id: nt.id, name: clean });
-                  } else {
-                    setNtNameDraft(nt.name);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.currentTarget.blur();
-                  } else if (e.key === "Escape") {
-                    setNtNameDraft(nt.name);
-                    e.currentTarget.blur();
-                  }
-                }}
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  duplicateNotetype.mutate({
-                    id: nt.id,
-                    copyNameBase: t("notetypes.copyName", { name: nt.name }),
-                  })
-                }
-              >
-                <Copy className="me-1.5 size-3.5" />
-                {t("notetypes.duplicate")}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="text-destructive hover:text-destructive"
-                aria-label={t("notetypes.delete")}
-                title={t("notetypes.delete")}
-                onClick={() => {
-                  setConfirmDialogState({
-                    open: true,
-                    title: t("notetypes.delete"),
-                    description: t("notetypes.deleteConfirm", { name: nt.name }),
-                    onConfirm: () => {
-                      deleteNotetype.mutate(nt.id);
-                      setConfirmDialogState((s) => ({ ...s, open: false }));
-                    },
-                  });
-                }}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            </div>
-
-            {/* Tabs */}
-            <div role="tablist" className="flex border-b border-border">
-              {(["fields", "templates", "styling"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  id={`notetype-tab-${tab}`}
-                  role="tab"
-                  type="button"
-                  tabIndex={activeTab === tab ? 0 : -1}
-                  aria-selected={activeTab === tab}
-                  aria-controls={`notetype-panel-${tab}`}
-                  onClick={() => setActiveTab(tab)}
-                  onKeyDown={(e) =>
-                    handleTabListKeyDown(
-                      e,
-                      ["fields", "templates", "styling"] as const,
-                      activeTab,
-                      (next) => setActiveTab(next),
-                    )
-                  }
-                  className={[
-                    "px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    activeTab === tab
-                      ? "border-b-2 border-primary text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  ].join(" ")}
-                >
-                  {t(`notetypes.tab.${tab}` as const)}
-                </button>
-              ))}
-            </div>
-
-            {/* Tab content */}
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              {activeTab === "fields" && (
-                <FieldsTab
-                  nt={nt}
-                  onSetSortField={(ord) => setSortField.mutate(ord)}
-                  onMoveField={(ord, direction) => moveField.mutate({ ord, direction })}
-                  onRenameField={(ord, name) => renameField.mutate({ ord, name })}
-                  onRemoveField={(ord) => removeField.mutate(ord)}
-                  onSaveFieldOptions={(ord, options) => saveFieldOptions.mutate({ ord, options })}
-                  onAddField={(name, kind) => addField.mutate({ name, kind })}
-                  onValidationError={reportError}
-                  onRequestConfirm={({ title, description, onConfirm }) =>
-                    setConfirmDialogState({
-                      open: true,
-                      title,
-                      description,
-                      onConfirm: () => {
-                        onConfirm();
-                        setConfirmDialogState((s) => ({ ...s, open: false }));
-                      },
-                    })
-                  }
-                />
-              )}
-
-              {activeTab === "templates" && (
-                <TemplatesTab
-                  nt={nt}
-                  template={template}
-                  selectedTemplateOrd={selectedTemplateOrd}
-                  tmplName={tmplName}
-                  tmplQfmt={tmplQfmt}
-                  tmplAfmt={tmplAfmt}
-                  cssDraft={cssDraft}
-                  previewQuestion={preview.data?.question ?? ""}
-                  previewAnswer={preview.data?.answer ?? ""}
-                  tauri={tauri}
-                  night={night}
-                  isSaving={saveTemplate.isPending}
-                  noteIndex={clampedNoteIdx}
-                  noteCount={sampleNoteList.length}
-                  onPrevNote={() => setPreviewNoteIndex((i) => Math.max(0, i - 1))}
-                  onNextNote={() =>
-                    setPreviewNoteIndex((i) => Math.min(sampleNoteList.length - 1, i + 1))
-                  }
-                  onSelectTemplate={(ord) => confirmSwitch(() => setSelectedTemplateOrd(ord))}
-                  onAddTemplate={() => addTemplate.mutate()}
-                  onRemoveTemplate={(ord) => removeTemplate.mutate(ord)}
-                  onChangeName={setTmplName}
-                  onChangeQfmt={setTmplQfmt}
-                  onChangeAfmt={setTmplAfmt}
-                  onSaveTemplate={(ord) =>
-                    saveTemplate.mutate({
-                      ord,
-                      name: tmplName,
-                      qfmt: tmplQfmt,
-                      afmt: tmplAfmt,
-                    })
-                  }
-                  onRequestConfirm={({ title, description, onConfirm }) =>
-                    setConfirmDialogState({
-                      open: true,
-                      title,
-                      description,
-                      onConfirm: () => {
-                        onConfirm();
-                        setConfirmDialogState((s) => ({ ...s, open: false }));
-                      },
-                    })
-                  }
-                />
-              )}
-
-              {activeTab === "styling" && (
-                <StylingTab
-                  cssDraft={cssDraft}
-                  previewQuestion={preview.data?.question ?? ""}
-                  previewAnswer={preview.data?.answer ?? ""}
-                  tauri={tauri}
-                  night={night}
-                  isSaving={saveCss.isPending}
-                  noteIndex={clampedNoteIdx}
-                  noteCount={sampleNoteList.length}
-                  onPrevNote={() => setPreviewNoteIndex((i) => Math.max(0, i - 1))}
-                  onNextNote={() =>
-                    setPreviewNoteIndex((i) => Math.min(sampleNoteList.length - 1, i + 1))
-                  }
-                  isImported={nt.preset === null}
-                  onChangeCss={setCssDraft}
-                  onSaveCss={() => saveCss.mutate({ id: nt.id, css: cssDraft })}
-                />
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-            {notetypes.isLoading ? t("common.loading") : t("notetypes.select")}
-          </div>
-        )}
       </div>
+
+      {c.changeLayoutMode === "replace" ? changeLayoutSheetNode : null}
+      {dialogs}
     </div>
   );
 }

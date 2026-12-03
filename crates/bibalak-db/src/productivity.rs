@@ -8,7 +8,7 @@ use bibalak_core::productivity::{
     MatrixQuadrant, MatrixSortBy, QuadrantKey, TaskItem, TaskList, TaskOrderItem, TaskPriority,
 };
 use bibalak_core::progress::RewardGrant;
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 fn err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Storage(e.to_string())
@@ -46,7 +46,7 @@ pub fn new_uuid() -> String {
 // ── Shared Ledger Hook Helper ────────────────────────────────────────────────
 
 fn apply_ledger_hook(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     reward: Option<&RewardGrant>,
     revoke_source_key: Option<&str>,
@@ -356,7 +356,7 @@ pub fn soft_delete_task_list(
     id: &str,
     now_ms: i64,
 ) -> CoreResult<Vec<String>> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let task_ids: Vec<String> = {
         let mut stmt = tx
             .prepare(
@@ -404,7 +404,7 @@ pub fn restore_task_list(
     task_ids: &[String],
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let changed = tx
         .execute(
             "UPDATE task_lists
@@ -524,7 +524,7 @@ pub fn upsert_task(conn: &Connection, task: &TaskItem) -> CoreResult<()> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn set_task_completion_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     user_id: &str,
     id: &str,
     completed_at: Option<i64>,
@@ -567,7 +567,7 @@ pub fn set_task_completion(
     revoke_source_key: Option<&str>,
     now_ms: i64,
 ) -> CoreResult<bool> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let (granted, _) = set_task_completion_tx(
         &tx,
         user_id,
@@ -605,7 +605,7 @@ pub fn set_task_completion_with_game(
     revoke_source_key: Option<&str>,
     ctx: &bibalak_core::game_depth::GameEvalContext,
 ) -> CoreResult<bibalak_core::game_depth::GameWriteOutcome> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let (reward_granted, _) = set_task_completion_tx(
         &tx,
         user_id,
@@ -636,7 +636,7 @@ pub fn reorder_tasks(
     items: &[TaskOrderItem],
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     {
         let mut stmt = tx
             .prepare(
@@ -665,7 +665,7 @@ pub fn reschedule_overdue_tasks(
     target_date: &str,
     now_ms: i64,
 ) -> CoreResult<u32> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let changed = tx
         .execute(
             "UPDATE tasks
@@ -887,7 +887,7 @@ pub fn soft_delete_habit(
     id: &str,
     now_ms: i64,
 ) -> CoreResult<Vec<String>> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let log_ids: Vec<String> = {
         let mut stmt = tx
             .prepare(
@@ -935,7 +935,7 @@ pub fn restore_habit(
     log_ids: &[String],
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let changed = tx
         .execute(
             "UPDATE habits
@@ -1048,7 +1048,7 @@ pub(crate) fn upsert_habit_log_with_usn(
 }
 
 pub(crate) fn upsert_habit_log_tx(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     log: &HabitLog,
     reward: Option<&RewardGrant>,
     revoke_source_key: Option<&str>,
@@ -1109,7 +1109,7 @@ pub fn upsert_habit_log(
     reward: Option<&RewardGrant>,
     revoke_source_key: Option<&str>,
 ) -> CoreResult<HabitLogWriteOutcome> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let outcome = upsert_habit_log_tx(&tx, log, reward, revoke_source_key)?;
     if outcome.reward_granted {
         crate::game_depth::invalidate_earned_xp_cache_tx(&tx, &outcome.current.user_id)?;
@@ -1134,7 +1134,7 @@ pub fn upsert_habit_log_with_game(
     revoke_source_key: Option<&str>,
     ctx: &bibalak_core::game_depth::GameEvalContext,
 ) -> CoreResult<bibalak_core::game_depth::HabitLogGameOutcome> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let freeze_key = format!("freeze_use:{}:{}", log.habit_id, log.day_index);
     let mut game_changed = false;
 
@@ -1225,7 +1225,7 @@ pub fn restore_habit_log_snapshot(
     revoke_source_key: Option<&str>,
     now_ms: i64,
 ) -> CoreResult<()> {
-    let tx = conn.transaction().map_err(err)?;
+    let tx = conn.savepoint().map_err(err)?;
     let freeze_key = format!("freeze_use:{habit_id}:{day_index}");
     let restoring_frozen = previous.is_some_and(|p| {
         p.status == bibalak_core::productivity::HabitLogStatus::Frozen && p.deleted_at.is_none()

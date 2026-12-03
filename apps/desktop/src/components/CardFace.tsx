@@ -7,11 +7,13 @@ import {
   buildFrameDocument,
   frameStaticCss,
   parseFrameMessage,
+  peekStaticCss,
   prepareForFrame,
   themeVariables,
   type FrameMessage,
 } from "@/lib/cardFrame";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { getCardEffectiveVolume, useSound } from "@/stores/sound";
 
 interface CardFaceProps {
@@ -30,6 +32,8 @@ interface CardFaceProps {
   onTypedInput?: (value: string) => void;
   /** What the user typed on the front side, to diff against `.keepsake-typeans` (back side only). */
   typedAnswer?: string;
+  /** Whether the card's deck allows loading remote `https:` images (default false). */
+  allowRemoteImages?: boolean;
 }
 
 const SAFE_STUDY_CODES = new Set([
@@ -91,9 +95,14 @@ export function CardFace({
   onQueue,
   onTypedInput,
   typedAnswer,
+  allowRemoteImages = false,
 }: CardFaceProps) {
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const [srcDoc, setSrcDoc] = useState<string | null>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [srcDoc, setSrcDoc] = useState<string | null>(() => {
+    const ready = peekStaticCss();
+    return ready !== null ? buildFrameDocument({ css: ready, allowRemoteImages }) : null;
+  });
   const readyRef = useRef(false);
   const pendingRef = useRef<Record<string, unknown> | null>(null);
   const onTypedRef = useRef(onTypedInput);
@@ -102,16 +111,24 @@ export function CardFace({
   onQueueRef.current = onQueue;
   const effectiveVolume = useSound((s) => s.effectiveVolume);
 
-  // Build the frame document once (fonts are inlined asynchronously).
+  // Build (or rebuild) the frame document when remote-image permission changes.
   useEffect(() => {
     let cancelled = false;
+    readyRef.current = false;
+    const immediate = peekStaticCss();
+    if (immediate !== null) {
+      setSrcDoc(buildFrameDocument({ css: immediate, allowRemoteImages }));
+      return () => {
+        cancelled = true;
+      };
+    }
     void frameStaticCss().then((staticCss) => {
-      if (!cancelled) setSrcDoc(buildFrameDocument({ css: staticCss }));
+      if (!cancelled) setSrcDoc(buildFrameDocument({ css: staticCss, allowRemoteImages }));
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [allowRemoteImages]);
 
   const post = (msg: Record<string, unknown>) => {
     pendingRef.current = msg;
@@ -147,7 +164,7 @@ export function CardFace({
         css: css || "",
         night,
         scale,
-        theme: themeVariables(cardBaseCss, css || ""),
+        theme: themeVariables(cardBaseCss, css || "", hostRef.current),
         volume: getCardEffectiveVolume(),
       });
     });
@@ -198,10 +215,16 @@ export function CardFace({
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
+  const htmlIsDark =
+    typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+  const scopedThemeClass =
+    night && !htmlIsDark ? "dark" : !night && htmlIsDark ? "light" : undefined;
+
   return (
-    <div className={className} style={style}>
+    <div ref={hostRef} className={cn(scopedThemeClass, className)} style={style}>
       {srcDoc !== null && (
         <iframe
+          key={allowRemoteImages ? "remote-allowed" : "remote-blocked"}
           ref={frameRef}
           title={t("card.frameTitle")}
           sandbox={CARD_FRAME_SANDBOX}

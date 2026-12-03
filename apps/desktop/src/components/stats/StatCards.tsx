@@ -1,12 +1,13 @@
 import { useEffect, useRef } from "react";
-import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
+import { animate, motion, useMotionValue, useTransform } from "framer-motion";
 import { Flame, type LucideIcon } from "lucide-react";
 import type { StatsDto } from "@bibalak/ipc-types";
 import { t, formatNumber } from "@/lib/i18n";
+import { useReducedMotion } from "@/lib/motion";
 
 function CountUp({ value, format }: { value: number; format?: (n: number) => string }) {
-  const reduced = useReducedMotion();
-  const mv = useMotionValue(0);
+  const reduced = Boolean(useReducedMotion());
+  const mv = useMotionValue(reduced ? value : 0);
   const text = useTransform(mv, (v) => (format ? format(v) : formatNumber(Math.round(v))));
   const prev = useRef(0);
 
@@ -25,7 +26,7 @@ function CountUp({ value, format }: { value: number; format?: (n: number) => str
     return () => controls.stop();
   }, [value, mv, reduced]);
 
-  return <motion.span>{text}</motion.span>;
+  return <motion.span data-reduced-motion={reduced ? "true" : "false"}>{text}</motion.span>;
 }
 
 function StatCard({

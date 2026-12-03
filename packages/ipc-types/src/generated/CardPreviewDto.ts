@@ -3,4 +3,4 @@
 /**
  * Rendered card preview (front/back HTML + scoped note-type CSS) for the browser preview dialog.
  */
-export type CardPreviewDto = { card_id: number, question: string, answer: string, css: string, };
+export type CardPreviewDto = { card_id: number, deck_id?: number, question: string, answer: string, css: string, };

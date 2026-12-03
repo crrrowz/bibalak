@@ -241,4 +241,32 @@ describe("useCoreEvents", () => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.matrixAll });
     });
   });
+
+  it("PROG2-UI: defines progressWindow query key and invalidates progressWindowAll on domain events and rollover", async () => {
+    expect(queryKeys.progressWindow(null)).toEqual(["progress-window", null]);
+    expect(queryKeys.progressWindow(2)).toEqual(["progress-window", 2]);
+
+    const { emit, invalidateSpy } = mountCoreEvents();
+
+    for (const event of [
+      "card-answered",
+      "productivity-changed",
+      "game-changed",
+      "deck-changed",
+      "notes-changed",
+      "schema-changed",
+    ] satisfies CoreEventName[]) {
+      invalidateSpy.mockClear();
+      emit(event);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.progressWindowAll });
+    }
+
+    const { invalidateTodayCounts } = await import("./queryRefresh");
+    invalidateSpy.mockClear();
+    const { QueryClient } = await import("@tanstack/react-query");
+    const qc = new QueryClient();
+    const qcSpy = vi.spyOn(qc, "invalidateQueries");
+    await invalidateTodayCounts(qc);
+    expect(qcSpy).toHaveBeenCalledWith({ queryKey: queryKeys.progressWindowAll });
+  });
 });

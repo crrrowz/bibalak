@@ -1,24 +1,30 @@
 import { useState } from "react";
-import { Award, CheckCircle2, Lock } from "lucide-react";
+import { Award, Check, CheckCircle2, ChevronDown, ChevronRight, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatDate, formatNumber, t } from "@/lib/i18n";
-import type { ActiveSkinId } from "@/lib/styles/skins";
+import { useReducedMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import type { Style } from "@/stores/style";
 import { ACHIEVEMENT_CATEGORIES, ACHIEVEMENT_LOCALE_MAP } from "./depthCatalog";
 import { useGameDepthState } from "./useGameDepth";
 
 export interface AchievementsPanelProps {
-  skinId?: ActiveSkinId;
+  skinId?: Style;
 }
 
 /**
- * Achievements panel shared by Game ("Achievements") and Scholar ("Academic Milestones").
- * Shows all 25 milestones with earned dates and inline progress bars for locked items.
+ * Achievements panel shared across styles:
+ * - Game: "Achievements" (full visual cards + category filters)
+ * - Scholar: "Academic Milestones" (Scholar title/description keys)
+ * - Default: quiet collapsible "Milestones (X / 25)" summary (#4)
  */
 export function AchievementsPanel({ skinId = "game" }: AchievementsPanelProps) {
   const depthQuery = useGameDepthState();
   const [category, setCategory] = useState<string>("all");
+  const [defaultExpanded, setDefaultExpanded] = useState(false);
+  const reducedMotion = Boolean(useReducedMotion());
   const isScholar = skinId === "scholar";
+  const isDefault = skinId === "default";
 
   if (depthQuery.isLoading) {
     return (
@@ -26,7 +32,10 @@ export function AchievementsPanel({ skinId = "game" }: AchievementsPanelProps) {
         {Array.from({ length: 4 }, (_, idx) => (
           <div
             key={idx}
-            className="h-28 animate-pulse rounded-xl border border-border bg-card p-4"
+            className={cn(
+              "h-28 rounded-xl border border-border bg-card p-4",
+              !reducedMotion && "animate-pulse",
+            )}
           />
         ))}
       </div>
@@ -55,6 +64,105 @@ export function AchievementsPanel({ skinId = "game" }: AchievementsPanelProps) {
   }
 
   const earnedCount = allAchievements.filter((a) => a.unlocked).length;
+
+  if (isDefault) {
+    const sortedAll = [...allAchievements].sort((a, b) => Number(b.unlocked) - Number(a.unlocked));
+    const titleText = t("progress.all.milestonesTitle", {
+      earned: formatNumber(earnedCount),
+      total: formatNumber(allAchievements.length),
+    });
+
+    return (
+      <section aria-label={titleText} className="rounded-xl border border-border bg-card">
+        <button
+          type="button"
+          aria-expanded={defaultExpanded}
+          onClick={() => setDefaultExpanded((v) => !v)}
+          className={cn(
+            "flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-start text-sm font-medium text-foreground hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            reducedMotion ? "transition-none" : "transition-colors",
+          )}
+        >
+          <span className="tnum">{titleText}</span>
+          {defaultExpanded ? (
+            <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          ) : (
+            <ChevronRight
+              className="size-4 shrink-0 text-muted-foreground rtl:-scale-x-100"
+              aria-hidden="true"
+            />
+          )}
+        </button>
+
+        {defaultExpanded && (
+          <ul className="divide-y divide-border/70 border-t border-border px-4 py-2">
+            {sortedAll.map((ach) => {
+              const loc = ACHIEVEMENT_LOCALE_MAP[ach.achievement_key];
+              const label = loc ? t(loc.titleKey) : ach.achievement_key;
+              const desc = loc ? t(loc.descKey) : "";
+              const pct =
+                ach.target_value > 0
+                  ? Math.min(100, Math.max(0, (ach.current_value / ach.target_value) * 100))
+                  : 0;
+              return (
+                <li
+                  key={ach.achievement_key}
+                  className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      {ach.unlocked ? (
+                        <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                      ) : (
+                        <span
+                          className="inline-block size-2 shrink-0 rounded-full bg-muted-foreground/40"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="font-medium text-foreground">{label}</span>
+                    </div>
+                    {desc && <p className="ps-5 text-xs text-muted-foreground">{desc}</p>}
+                  </div>
+                  {ach.unlocked ? (
+                    ach.earned_at !== null && (
+                      <span className="text-xs text-muted-foreground">
+                        {formatDate(new Date(ach.earned_at), { dateStyle: "medium" })}
+                      </span>
+                    )
+                  ) : (
+                    <div className="flex w-32 items-center gap-2">
+                      <div
+                        role="progressbar"
+                        aria-label={label}
+                        aria-valuemin={0}
+                        aria-valuemax={ach.target_value}
+                        aria-valuenow={ach.current_value}
+                        className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary"
+                      >
+                        <div
+                          className={cn(
+                            "h-full rounded-full bg-primary/70",
+                            reducedMotion && "transition-none",
+                          )}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="tnum text-[11px] text-muted-foreground">
+                        {t("game.depth.achievements.progress", {
+                          current: formatNumber(ach.current_value),
+                          target: formatNumber(ach.target_value),
+                        })}
+                      </span>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    );
+  }
   const filtered =
     category === "all" ? allAchievements : allAchievements.filter((a) => a.category === category);
   const sorted = [...filtered].sort((a, b) => Number(b.unlocked) - Number(a.unlocked));

@@ -15,7 +15,7 @@ use crate::error::{CoreError, CoreResult};
 pub use crate::events::CoreEventName;
 use crate::model::{Algorithm, Deck};
 use crate::notetype_preset::NotetypePreset;
-pub use crate::undo::{UndoAction, UndoHistoryEntry, UndoHistoryPage};
+pub use crate::undo::{UndoAction, UndoEntryStatus, UndoHistoryEntry, UndoHistoryPage};
 
 /// Basic identity of the running application, surfaced on the home screen and
 /// the About page.
@@ -227,13 +227,27 @@ pub struct TextImportSummary {
     pub errors: Vec<TextImportError>,
 }
 
-/// Collection-wide preferences (not per-deck). Currently just the day-rollover
-/// hour, mirroring Anki's day cutoff setting.
+/// Global remote-image loading policy in cards and editor (`Settings → Privacy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RemoteImagesPolicy {
+    #[default]
+    Ask,
+    AlwaysBlock,
+}
+
+/// Collection-wide preferences (not per-deck). Currently day-rollover hour
+/// (mirroring Anki's day cutoff setting) and global remote-images policy.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CollectionPrefs {
     /// Local hour (0-23) at which "today" rolls over. Anki's default is 4am.
     pub rollover_hour: u8,
+    /// Global remote-image policy (`"ask"` per deck or `"always_block"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remote_images_policy: Option<RemoteImagesPolicy>,
 }
 
 /// Full per-deck scheduling configuration for the options dialog (M14).
@@ -294,10 +308,19 @@ pub struct DeckSummary {
     pub is_filtered: bool,
     #[serde(default)]
     pub collapsed: bool,
+    /// Deck's own `keepsakeRemoteImages` choice (`None` = not asked yet / inherit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remote_images: Option<bool>,
+    /// Effective choice after walking nearest ancestor with a value (`None` = not asked yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effective_remote_images: Option<bool>,
 }
 
 impl DeckSummary {
     pub fn with_counts(deck: Deck, counts: (u32, u32, u32)) -> Self {
+        let remote_images = crate::model::parse_remote_images_flag(&deck.common_json);
         Self {
             id: deck.id,
             is_filtered: deck.is_filtered,
@@ -307,12 +330,15 @@ impl DeckSummary {
             learning_count: counts.1,
             review_count: counts.2,
             collapsed: deck.collapsed,
+            remote_images,
+            effective_remote_images: remote_images,
         }
     }
 }
 
 impl From<Deck> for DeckSummary {
     fn from(deck: Deck) -> Self {
+        let remote_images = crate::model::parse_remote_images_flag(&deck.common_json);
         Self {
             is_filtered: deck.is_filtered,
             id: deck.id,
@@ -322,6 +348,8 @@ impl From<Deck> for DeckSummary {
             learning_count: 0,
             review_count: 0,
             collapsed: deck.collapsed,
+            remote_images,
+            effective_remote_images: remote_images,
         }
     }
 }
@@ -560,7 +588,7 @@ pub struct CardRow {
     pub deck: String,
     pub notetype: String,
     pub tags: Vec<String>,
-    /// Raw queue value: -3 sibling-buried, -2 buried, -1 suspended, 0 new, 1 learn, 2 review.
+    /// Raw queue value: -3 manually buried, -2 sibling-buried, -1 suspended, 0 new, 1 learn, 2 review.
     pub queue: i32,
     /// Card type: 0 new, 1 learning, 2 review, 3 relearning.
     pub card_type: i32,
@@ -639,7 +667,18 @@ pub struct TagCount {
     pub count: u32,
 }
 
-/// A note type as shown in the Add Note form — id, name, kind, ordered field names, and note count.
+/// Classification for Card Studio note-type grouping (`NTR2-META`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum NotetypeOrigin {
+    Builtin,
+    User,
+    Imported,
+}
+
+/// A note type as shown in the Add Note form and Card Studio — id, name, kind,
+/// ordered field names, note count, distinct deck count, and origin group.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct NotetypeSummary {
@@ -653,6 +692,8 @@ pub struct NotetypeSummary {
     pub is_image_occlusion: Option<bool>,
     pub field_names: Vec<String>,
     pub note_count: u32,
+    pub deck_count: u32,
+    pub origin: NotetypeOrigin,
 }
 
 /// A single field definition as shown in the note-type editor.
@@ -706,6 +747,9 @@ pub struct NotetypeDetail {
 pub struct RenderedPreview {
     pub question: String,
     pub answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub css: Option<String>,
 }
 
 /// Rendered card preview (front/back HTML + scoped note-type CSS) for the browser preview dialog.
@@ -714,6 +758,9 @@ pub struct RenderedPreview {
 pub struct CardPreviewDto {
     #[ts(type = "number")]
     pub card_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub deck_id: Option<i64>,
     pub question: String,
     pub answer: String,
     pub css: String,
@@ -798,6 +845,9 @@ pub struct ApplyQualityFixesResult {
 pub struct NoteDetail {
     #[ts(type = "number")]
     pub note_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub deck_id: Option<i64>,
     pub notetype_name: String,
     pub fields: Vec<NoteField>,
     pub tags: Vec<String>,
@@ -1184,6 +1234,7 @@ pub enum IpcErrorKind {
     Scheduler,
     NotFound,
     Invalid,
+    UndoConflict,
     Cancelled,
     Internal,
 }
@@ -1197,6 +1248,7 @@ impl From<CoreError> for IpcError {
             CoreError::Scheduler(_) => IpcErrorKind::Scheduler,
             CoreError::NotFound(_) => IpcErrorKind::NotFound,
             CoreError::Invalid(_) => IpcErrorKind::Invalid,
+            CoreError::UndoConflict(_) => IpcErrorKind::UndoConflict,
             CoreError::Cancelled => IpcErrorKind::Cancelled,
             CoreError::FullSyncRequired { .. } | CoreError::ClockSkewDetected { .. } => {
                 IpcErrorKind::Storage
@@ -1227,7 +1279,7 @@ pub fn epoch_days_to_date_string(epoch_days: i64) -> String {
 }
 
 /// Maximum relative day offset accepted by `set_due_date` (~100 years).
-const MAX_DUE_OFFSET_DAYS: u32 = 36_500;
+pub(crate) const MAX_DUE_OFFSET_DAYS: u32 = 36_500;
 
 /// Parse an Anki-style relative due-date specification (`"0"`, `"3"`, `"1-7"`)
 /// into inclusive `(min_days, max_days)` offsets from today.
@@ -1265,6 +1317,47 @@ pub fn parse_due_date_spec(spec: &str) -> CoreResult<(u32, u32)> {
         )));
     }
     Ok((min, max))
+}
+
+/// Target duration or timestamp for postponing cards (F5, ADR-042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PostponeTarget {
+    /// Snooze for `minutes` (e.g. 1 min, 10 min).
+    Minutes { minutes: u32 },
+    /// Snooze for `hours` (e.g. 1 hour).
+    Hours { hours: u32 },
+    /// Real Anki manual bury (`queue = -3`) until tomorrow's rollover.
+    Tomorrow,
+    /// Postpone by `days` (>= 1): review cards use `set_due_date`;
+    /// new and learning cards snooze until the start of `today + days`.
+    Days { days: u32 },
+    /// Snooze until an explicit epoch millisecond timestamp.
+    UntilMs {
+        #[ts(type = "number")]
+        until_ms: i64,
+    },
+}
+
+/// How a `postpone_cards` call deferred the cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum PostponeMode {
+    Snoozed,
+    BuriedTomorrow,
+    Days,
+}
+
+/// Result returned by `postpone_cards` so the UI toast displays the exact return time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PostponeOutcome {
+    pub count: u32,
+    pub mode: PostponeMode,
+    #[ts(type = "number")]
+    pub return_at_ms: i64,
 }
 
 #[cfg(test)]

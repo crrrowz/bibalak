@@ -128,7 +128,7 @@ describe("ProgressPanel", () => {
       </QueryClientProvider>,
     );
     const link = await screen.findByRole("link", { name: /Transcript/i });
-    expect(link).toHaveAttribute("href", "/transcript");
+    expect(link).toHaveAttribute("href", "/progress?tab=transcript");
   });
 
   it("renders Scholar avatar and Game compact / section variants (14d)", async () => {

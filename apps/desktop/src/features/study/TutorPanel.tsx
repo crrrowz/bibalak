@@ -20,6 +20,7 @@ import { t } from "@/lib/i18n";
 import { errorMessage, ipc } from "@/lib/ipc";
 import { queryKeys } from "@/lib/queryKeys";
 import { useOptionalNavigate } from "@/lib/useOptionalNavigate";
+import { useDeckRemoteImages } from "@/lib/useDeckRemoteImages";
 import { toast } from "@/stores/toast";
 
 interface TutorPanelProps {
@@ -76,6 +77,7 @@ export function TutorPanel({
 }: TutorPanelProps) {
   const navigate = useOptionalNavigate();
   const queryClient = useQueryClient();
+  const remotePolicy = useDeckRemoteImages(card.deck_id);
   const runner = useAiActionRunner(configured);
   const { reset } = runner;
 
@@ -448,6 +450,7 @@ export function TutorPanel({
                     css={card.css}
                     tauri={tauri}
                     night={night}
+                    allowRemoteImages={remotePolicy.allowRemoteImages}
                     className="h-36 w-full border-0"
                   />
                 </div>

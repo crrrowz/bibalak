@@ -80,16 +80,16 @@ describe("AppShell accessibility (B2)", () => {
     const decksLink = screen.getByRole("link", { name: "Decks" });
     expect(decksLink).toHaveAttribute("aria-current", "page");
 
-    const statsLink = screen.getByRole("link", { name: "Stats" });
-    expect(statsLink).not.toHaveAttribute("aria-current");
+    const progressLink = screen.getByRole("link", { name: "Progress" });
+    expect(progressLink).not.toHaveAttribute("aria-current");
 
     const assistantLink = screen.getByRole("link", { name: "Assistant" });
     expect(assistantLink).toHaveAttribute("href", "/assistant");
 
     const links = screen.getAllByRole("link");
-    const statsIdx = links.indexOf(statsLink);
+    const progressIdx = links.indexOf(progressLink);
     const assistantIdx = links.indexOf(assistantLink);
-    expect(assistantIdx).toBe(statsIdx + 1);
+    expect(assistantIdx).toBe(progressIdx + 1);
 
     const settingsLink = screen.getByRole("link", { name: "Settings" });
     expect(settingsLink).toBeInTheDocument();
@@ -216,22 +216,27 @@ describe("AppShell accessibility (B2)", () => {
     }
   });
 
-  it("14d: shows Character in Game and Scholar, Shop only in Game, and neither in Default", () => {
+  it("14d / PROG3-NAV / PROG4-ROUTE: shows Progress in all styles, removes Character from sidebar, keeps Shop only in Game", () => {
     localStorage.setItem("sb-width", "220");
     useStyle.getState().setStyle("default");
     const { rerender } = render(<AppShell />);
 
+    expect(screen.getByRole("link", { name: "Progress" })).toHaveAttribute("href", "/progress");
+    expect(screen.queryByRole("link", { name: "Stats" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Daily challenges" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Character" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Shop" })).not.toBeInTheDocument();
 
     useStyle.getState().setStyle("scholar");
     rerender(<AppShell />);
-    expect(screen.getByRole("link", { name: "Character" })).toHaveAttribute("href", "/character");
+    expect(screen.getByRole("link", { name: "Progress" })).toHaveAttribute("href", "/progress");
+    expect(screen.queryByRole("link", { name: "Character" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Shop" })).not.toBeInTheDocument();
 
     useStyle.getState().setStyle("game");
     rerender(<AppShell />);
-    expect(screen.getByRole("link", { name: "Character" })).toHaveAttribute("href", "/character");
+    expect(screen.getByRole("link", { name: "Progress" })).toHaveAttribute("href", "/progress");
+    expect(screen.queryByRole("link", { name: "Character" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Shop" })).toHaveAttribute("href", "/shop");
 
     useStyle.getState().setStyle("default");

@@ -1,6 +1,6 @@
 //! Card lifecycle IPC commands: suspend, bury, flag.
 
-use bibalak_core::ipc::{IpcError, IpcErrorKind};
+use bibalak_core::ipc::{IpcError, IpcErrorKind, PostponeOutcome, PostponeTarget};
 use tauri::AppHandle;
 
 use super::with_collection;
@@ -53,6 +53,21 @@ pub async fn unbury_cards(app: AppHandle, card_ids: Vec<i64>) -> IpcResult<()> {
     check_card_ids(&card_ids)?;
     with_collection(app, move |collection| {
         collection.unbury_cards(&card_ids).map_err(IpcError::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn postpone_cards(
+    app: AppHandle,
+    card_ids: Vec<i64>,
+    target: PostponeTarget,
+) -> IpcResult<PostponeOutcome> {
+    check_card_ids(&card_ids)?;
+    with_collection(app, move |collection| {
+        collection
+            .postpone_cards(&card_ids, target)
+            .map_err(IpcError::from)
     })
     .await
 }
