@@ -9,7 +9,10 @@ up to 0.1.0-beta.3 are Synapse's history.
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-03
+## [1.2.1] - 2026-12-03
+
+The `v1.2.0` tag was created but never published (its release build failed
+checks); 1.2.1 is the first release with these changes.
 
 ### Added
 
