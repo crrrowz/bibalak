@@ -310,6 +310,10 @@ function renderMonth(deckId: number | null = null) {
 describe("PROG4-MONTH: MonthTab streak sync, freeze rules, monthly behind-the-numbers, and 30d trends", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    // Fixtures are dated 2026-11-29 and the tab falls back to the device
+    // month before data loads, so pin the clock (Date only) to that day.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-29T12:00:00"));
     setLocale("en");
     document.documentElement.dir = "ltr";
     useStyle.getState().setStyle("default");
@@ -323,6 +327,7 @@ describe("PROG4-MONTH: MonthTab streak sync, freeze rules, monthly behind-the-nu
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     setLocale("en");
     document.documentElement.dir = "ltr";
     useStyle.getState().setStyle("default");

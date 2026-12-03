@@ -97,11 +97,16 @@ function makeCalendar(year = 2026, month = 11, canFreeze = true): StreakCalendar
 describe("StreakView (16e)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    // Fixtures are dated 2026-11-24 and the screen falls back to the device
+    // month before data loads, so pin the clock (Date only) to that day.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-24T12:00:00"));
     setLocale("en");
     useStyle.getState().setStyle("default");
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     setLocale("en");
     useStyle.getState().setStyle("default");
   });
